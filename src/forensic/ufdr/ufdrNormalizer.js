@@ -1,0 +1,708 @@
+/**
+ * ForensicAI — UFDR Artifact Normalization Layer
+ * 
+ * Maps heterogeneous extracted raw forensic reports (XML, JSON, SQLite catalog)
+ * into the canonical ForensicCase typed schema, retaining strict provenance.
+ */
+
+import { ARTIFACT_TYPES } from "./ufdrTypes";
+
+const PARSER_VERSION = "2.5.0-ufdr";
+
+/**
+ * Safely extract text from potentially nested XML/JSON objects
+ * @param {any} val
+ * @param {string} [fallback=""]
+ * @returns {string}
+ */
+export function safeString(val, fallback = "") {
+  if (val === undefined || val === null) return fallback;
+  if (typeof val === "string") return val.trim();
+  if (typeof val === "number" || typeof val === "boolean") return String(val);
+  if (Array.isArray(val)) {
+    return val.length > 0 ? safeString(val[0], fallback) : fallback;
+  }
+  if (typeof val === "object") {
+    if (val["#text"]) return String(val["#text"]).trim();
+    if (val.value) return String(val.value).trim();
+    if (val.text) return String(val.text).trim();
+    if (val.name) return String(val.name).trim();
+  }
+  return fallback;
+}
+
+/**
+ * Normalize timestamp to ISO-8601 string
+ * @param {any} rawTime
+ * @returns {string}
+ */
+export function normalizeTimestamp(rawTime) {
+  if (!rawTime) return new Date().toISOString();
+  try {
+    if (typeof rawTime === "number") {
+      // Milliseconds vs Seconds epoch check
+      const ms = rawTime < 1e11 ? rawTime * 1000 : rawTime;
+      return new Date(ms).toISOString();
+    }
+    const str = String(rawTime).trim();
+    // Handle standard ISO or date string
+    const d = new Date(str);
+    if (!isNaN(d.getTime())) return d.toISOString();
+    // Handle YYYY:MM:DD HH:MM:SS format
+    const colonFixed = str.replace(/^(\d{4}):(\d{2}):(\d{2})/, "$1-$2-$3");
+    const d2 = new Date(colonFixed);
+    if (!isNaN(d2.getTime())) return d2.toISOString();
+  } catch {
+    // Tolerant fallback
+  }
+  return new Date().toISOString();
+}
+
+/**
+ * Ensure array wrapper for single or multiple items
+ * @param {any} item
+ * @returns {Array}
+ */
+export function ensureArray(item) {
+  if (!item) return [];
+  return Array.isArray(item) ? item : [item];
+}
+
+/**
+ * Core UFDR Normalizer Engine
+ */
+export class UfdrNormalizer {
+  /**
+   * Normalize raw extraction output into canonical ForensicCase model
+   * @param {Object} rawExtractionOutput
+   * @param {string} sourceFileName
+   * @returns {import('./ufdrTypes').ForensicCase}
+   */
+  normalize(rawExtractionOutput, sourceFileName = "extraction.ufdr") {
+    const { rawReport, reportSource, fileCatalog = [], hashes = {} } = rawExtractionOutput;
+    const root = this._findReportRoot(rawReport);
+
+    // 1. Device Info & Case Info
+    const device = this._normalizeDeviceInfo(root);
+    const extraction = this._normalizeExtractionInfo(root, sourceFileName, reportSource);
+    const caseId = safeString(root["@_case_id"] || root.case_id || root["@_id"] || root.id, sourceFileName.replace(/\.[^/.]+$/, ""));
+    const caseName = safeString(root["@_case_name"] || root.case_name || root["@_name"] || root.name, `Case ${caseId}: Forensic Extraction`);
+    const description = safeString(root["@_description"] || root.description, 
+      (device.model ? `UFDR forensic physical extraction from ${device.make || ""} ${device.model} (${device.os || "Device"}).` 
+                    : `UFDR forensic evidence container containing ${fileCatalog.length} indexed artifacts.`));
+
+    // 2. Contacts
+    const contacts = this._normalizeContacts(root, reportSource);
+
+    // 3. Calls
+    const calls = this._normalizeCalls(root, reportSource);
+
+    // 4. Messages (SMS, MMS, WhatsApp, Telegram, Signal, Messenger)
+    const messages = this._normalizeMessages(root, reportSource);
+
+    // 5. Locations (GPS, Cell, WiFi)
+    const locations = this._normalizeLocations(root, reportSource);
+
+    // 6. Browser History
+    const browserHistory = this._normalizeBrowserHistory(root, reportSource);
+
+    // 7. Applications
+    const applications = this._normalizeApplications(root, reportSource);
+
+    // 8. Media & Files
+    const media = this._normalizeMedia(root, fileCatalog, reportSource);
+    const files = this._normalizeFiles(root, fileCatalog, reportSource);
+
+    // 9. System Events
+    const systemEvents = this._normalizeSystemEvents(root, reportSource);
+
+    // 10. Deleted Artifacts
+    const deletedArtifacts = this._normalizeDeletedArtifacts(root, messages, calls, contacts, reportSource);
+
+    return {
+      id: caseId,
+      name: caseName,
+      description,
+      status: "Active - UFDR Extraction Normalized",
+      investigator: extraction.operator || "Digital Forensics Examiner",
+      dateCreated: extraction.extractionDate || new Date().toISOString(),
+      isExternalUfdr: true,
+      device,
+      extraction,
+      contacts,
+      calls,
+      messages,
+      locations,
+      media,
+      files,
+      browserHistory,
+      applications,
+      systemEvents,
+      deletedArtifacts,
+      suspects: [], // Will be dynamically generated by entityCorrelator
+      timeline: [], // Will be generated by timelineBuilder
+      graph: { nodes: [], links: [] }, // Will be generated by graphBuilder
+      anomalies: [], // Will be generated by anomalyDetector
+      metrics: null, // Will be generated by metricsCalculator
+      hashes
+    };
+  }
+
+  _findReportRoot(rawReport) {
+    if (!rawReport) return {};
+    let root = rawReport;
+    if (rawReport.report) root = rawReport.report;
+    else if (rawReport.ufed_report) root = rawReport.ufed_report;
+    else if (rawReport.case) root = rawReport.case;
+    else if (rawReport.extraction) root = rawReport.extraction;
+    else if (rawReport.forensic_case) root = rawReport.forensic_case;
+
+    if (Array.isArray(root)) return root[0] || {};
+    return root || {};
+  }
+
+  _normalizeDeviceInfo(root) {
+    const dev = root.device || root.device_info || root.device_specifications || {};
+    return {
+      make: safeString(dev.make || dev.manufacturer || root.make || root.manufacturer, "Unknown Make"),
+      model: safeString(dev.model || dev.device_model || root.model || root.device_model, "Generic Mobile Device"),
+      os: safeString(dev.os || dev.operating_system || root.os, "Unknown OS"),
+      osVersion: safeString(dev.os_version || dev.version || root.os_version, "N/A"),
+      serialNumber: safeString(dev.serial || dev.serial_number || root.serial_number, "N/A"),
+      imei: safeString(dev.imei || dev.imei1 || root.imei, "N/A"),
+      imsi: safeString(dev.imsi || root.imsi, "N/A"),
+      iccid: safeString(dev.iccid || dev.sim_iccid || root.iccid, "N/A"),
+      phoneNumber: safeString(dev.phone_number || dev.msisdn || root.phone_number, "N/A"),
+      timezone: safeString(dev.timezone || root.timezone, "UTC"),
+      language: safeString(dev.language || dev.locale || root.language, "en-US"),
+      bluetoothAddress: safeString(dev.bluetooth || dev.bt_mac, "N/A"),
+      wifiMac: safeString(dev.wifi_mac || dev.mac, "N/A")
+    };
+  }
+
+  _normalizeExtractionInfo(root, sourceFileName, reportSource) {
+    const ext = root.extraction || root.extraction_info || root.metadata || {};
+    return {
+      tool: safeString(ext.tool || root.tool, "Cellebrite UFED / Physical Analyzer"),
+      version: safeString(ext.version || root.version, "8.x / Reader"),
+      acquisitionType: safeString(ext.acquisition_type || ext.type || root.acquisition_type, "Physical / Advanced Logical"),
+      operator: safeString(ext.operator || ext.examiner || root.operator || root.investigator, "Lead Forensic Investigator"),
+      extractionDate: normalizeTimestamp(ext.timestamp || ext.extraction_date || root.timestamp || root.dateCreated),
+      sourceFileName,
+      reportSource
+    };
+  }
+
+  _normalizeContacts(root, reportSource) {
+    const rawContacts = ensureArray(
+      root.contacts?.contact || 
+      root.contacts?.party || 
+      root.contacts || 
+      root.phonebook?.contact || 
+      root.phonebook || 
+      []
+    );
+
+    const contacts = [];
+    rawContacts.forEach((c, idx) => {
+      if (!c || typeof c !== "object") return;
+      const id = safeString(c["@_id"] || c.id || `contact_${idx + 1}`);
+      const name = safeString(c["@_name"] || c.name || c["@_display_name"] || c.display_name || c.full_name, `Contact #${idx + 1}`);
+      
+      const phoneNumbers = [];
+      const rawPhones = ensureArray(c.phone_numbers?.phone || c.phone || c.phones || c.number);
+      rawPhones.forEach(p => {
+        const str = safeString(p);
+        if (str && !phoneNumbers.includes(str)) phoneNumbers.push(str);
+      });
+
+      const emailAddresses = [];
+      const rawEmails = ensureArray(c.emails?.email || c.email || c.email_address);
+      rawEmails.forEach(e => {
+        const str = safeString(e);
+        if (str && !emailAddresses.includes(str)) emailAddresses.push(str);
+      });
+
+      const accounts = [];
+      const rawAccounts = ensureArray(c.accounts?.account || c.account || c.handle);
+      rawAccounts.forEach(a => {
+        const str = safeString(a);
+        if (str && !accounts.includes(str)) accounts.push(str);
+      });
+
+      contacts.push({
+        id,
+        name,
+        phoneNumbers,
+        emailAddresses,
+        accounts,
+        organization: safeString(c["@_organization"] || c.organization || c.company),
+        notes: safeString(c["@_notes"] || c.notes || c.note),
+        deleted: Boolean(c["@_deleted"] === "true" || c.deleted === true || c.deleted === "true"),
+        provenance: {
+          artifactId: id,
+          sourceFile: reportSource,
+          sourceTable: "contacts",
+          sourceRecordId: id,
+          artifactType: ARTIFACT_TYPES.CONTACT,
+          parserVersion: PARSER_VERSION
+        }
+      });
+    });
+    return contacts;
+  }
+
+  _normalizeCalls(root, reportSource) {
+    const rawCalls = ensureArray(
+      root.calls?.call || 
+      root.calls || 
+      root.call_log?.call || 
+      root.call_history?.call || 
+      []
+    );
+
+    const calls = [];
+    rawCalls.forEach((call, idx) => {
+      if (!call || typeof call !== "object") return;
+      const id = safeString(call["@_id"] || call.id || `call_${idx + 1}`);
+      const timestamp = normalizeTimestamp(call.timestamp || call.time || call.date);
+      const direction = safeString(call.direction || call.type, "Incoming");
+      const duration = Number(call.duration || call.duration_seconds || 0);
+      const caller = safeString(call.caller || call.from || call.number || "Unknown");
+      const receiver = safeString(call.receiver || call.to || "Device User");
+      const contactName = safeString(call.contact_name || call.name || call.party);
+      const callType = safeString(call.call_type || call.service || "Cellular Voice");
+      const sourceApp = safeString(call.app || call.application || "Phone");
+      const deleted = Boolean(call["@_deleted"] === "true" || call.deleted === true || call.deleted === "true");
+
+      calls.push({
+        id,
+        timestamp,
+        direction,
+        duration,
+        caller,
+        receiver,
+        contactName,
+        callType,
+        sourceApp,
+        deleted,
+        provenance: {
+          artifactId: id,
+          sourceFile: reportSource,
+          sourceTable: "calls",
+          sourceRecordId: id,
+          artifactType: ARTIFACT_TYPES.CALL,
+          parserVersion: PARSER_VERSION
+        }
+      });
+    });
+    return calls;
+  }
+
+  _normalizeMessages(root, reportSource) {
+    const rawMessages = ensureArray(
+      root.instant_messages?.message || 
+      root.messages?.message || 
+      root.messages?.sms || 
+      root.messages?.chat || 
+      root.chats?.message || 
+      root.messages || 
+      []
+    );
+
+    const messages = [];
+    rawMessages.forEach((msg, idx) => {
+      if (!msg || typeof msg !== "object") return;
+      const id = safeString(msg["@_id"] || msg.id || `msg_${idx + 1}`);
+      const timestamp = normalizeTimestamp(msg.timestamp || msg.time || msg.date);
+      const sender = safeString(msg.sender || msg.from || msg.author || "Unknown");
+      const recipient = safeString(msg.recipient || msg.to || "Device User");
+      const body = safeString(msg.body || msg.text || msg.content || msg.message, "");
+      const sourceApp = safeString(msg.app || msg.application || msg.service || msg.channel || "SMS");
+      const direction = safeString(msg.direction || (msg.is_outgoing ? "Outgoing" : "Incoming"));
+      const threadId = safeString(msg.thread_id || msg.conversation_id || msg.chat_id);
+      const deleted = Boolean(msg["@_deleted"] === "true" || msg.deleted === true || msg.deleted === "true" || msg.is_deleted);
+
+      const participants = [];
+      const rawPart = ensureArray(msg.participants?.participant || msg.participants);
+      rawPart.forEach(p => {
+        const s = safeString(p);
+        if (s && !participants.includes(s)) participants.push(s);
+      });
+
+      const attachments = [];
+      const rawAtt = ensureArray(msg.attachments?.attachment || msg.attachment);
+      rawAtt.forEach(a => {
+        const s = safeString(a.filename || a.path || a);
+        if (s) attachments.push(s);
+      });
+
+      messages.push({
+        id,
+        timestamp,
+        sender,
+        recipient,
+        participants,
+        body,
+        threadId,
+        sourceApp,
+        direction,
+        status: safeString(msg.status, "Delivered"),
+        attachments,
+        deleted,
+        provenance: {
+          artifactId: id,
+          sourceFile: reportSource,
+          sourceTable: sourceApp.toLowerCase() + "_messages",
+          sourceRecordId: id,
+          artifactType: sourceApp.toUpperCase().includes("WHATSAPP") ? ARTIFACT_TYPES.WHATSAPP 
+                      : sourceApp.toUpperCase().includes("TELEGRAM") ? ARTIFACT_TYPES.TELEGRAM
+                      : sourceApp.toUpperCase().includes("SIGNAL") ? ARTIFACT_TYPES.SIGNAL
+                      : ARTIFACT_TYPES.SMS,
+          parserVersion: PARSER_VERSION
+        }
+      });
+    });
+    return messages;
+  }
+
+  _normalizeLocations(root, reportSource) {
+    const rawLocations = ensureArray(
+      root.locations?.location || 
+      root.locations?.point || 
+      root.gps_history?.point || 
+      root.locations || 
+      []
+    );
+
+    const locations = [];
+    rawLocations.forEach((loc, idx) => {
+      if (!loc || typeof loc !== "object") return;
+      const id = safeString(loc["@_id"] || loc.id || `loc_${idx + 1}`);
+      const timestamp = normalizeTimestamp(loc.timestamp || loc.time || loc.date);
+      const latitude = Number(loc.latitude || loc.lat || 0);
+      const longitude = Number(loc.longitude || loc.lon || loc.lng || 0);
+      const accuracy = Number(loc.accuracy || loc.accuracy_meters || 10);
+      const altitude = Number(loc.altitude || 0);
+      const source = safeString(loc.source || loc.type, "GPS Fix");
+      const address = safeString(loc.address || loc.place_name || loc.label);
+
+      if (latitude !== 0 || longitude !== 0) {
+        locations.push({
+          id,
+          timestamp,
+          latitude,
+          longitude,
+          accuracy,
+          altitude,
+          source,
+          address,
+          provenance: {
+            artifactId: id,
+            sourceFile: reportSource,
+            sourceTable: "locations",
+            sourceRecordId: id,
+            artifactType: ARTIFACT_TYPES.LOCATION_GPS,
+            parserVersion: PARSER_VERSION
+          }
+        });
+      }
+    });
+    return locations;
+  }
+
+  _normalizeBrowserHistory(root, reportSource) {
+    const rawHistory = ensureArray(
+      root.web_history?.entry || 
+      root.browser_history?.entry || 
+      root.history?.entry || 
+      root.web_history || 
+      []
+    );
+
+    const browserHistory = [];
+    rawHistory.forEach((item, idx) => {
+      if (!item || typeof item !== "object") return;
+      const id = safeString(item["@_id"] || item.id || `web_${idx + 1}`);
+      const url = safeString(item.url || item.link);
+      if (!url) return;
+
+      browserHistory.push({
+        id,
+        url,
+        title: safeString(item.title || item.page_title, url),
+        timestamp: normalizeTimestamp(item.timestamp || item.time || item.visit_time),
+        browser: safeString(item.browser || item.app, "Chrome"),
+        visitCount: Number(item.visit_count || item.count || 1),
+        searchTerm: safeString(item.search_term || item.query),
+        provenance: {
+          artifactId: id,
+          sourceFile: reportSource,
+          sourceTable: "browser_history",
+          sourceRecordId: id,
+          artifactType: ARTIFACT_TYPES.BROWSER_HISTORY,
+          parserVersion: PARSER_VERSION
+        }
+      });
+    });
+    return browserHistory;
+  }
+
+  _normalizeApplications(root, reportSource) {
+    const rawApps = ensureArray(
+      root.applications?.app || 
+      root.installed_applications?.app || 
+      root.applications || 
+      []
+    );
+
+    const applications = [];
+    rawApps.forEach((app, idx) => {
+      if (!app || typeof app !== "object") return;
+      const id = safeString(app["@_id"] || app.id || `app_${idx + 1}`);
+      const name = safeString(app["@_name"] || app.name || app.display_name, `App #${idx + 1}`);
+      const identifier = safeString(app["@_identifier"] || app.identifier || app["@_package_name"] || app.package_name || app.bundle_id, name.toLowerCase().replace(/\s+/g, "."));
+
+      applications.push({
+        id,
+        name,
+        identifier,
+        version: safeString(app["@_version"] || app.version, "1.0.0"),
+        installDate: normalizeTimestamp(app["@_install_date"] || app.install_date || app.date),
+        lastUsed: normalizeTimestamp(app["@_last_used"] || app.last_used || app.timestamp),
+        provenance: {
+          artifactId: id,
+          sourceFile: reportSource,
+          sourceTable: "installed_apps",
+          sourceRecordId: id,
+          artifactType: ARTIFACT_TYPES.APPLICATION,
+          parserVersion: PARSER_VERSION
+        }
+      });
+    });
+    return applications;
+  }
+
+  _normalizeMedia(root, fileCatalog, reportSource) {
+    const rawMedia = ensureArray(
+      root.media?.item || 
+      root.media?.file || 
+      root.media || 
+      []
+    );
+
+    const media = [];
+    rawMedia.forEach((m, idx) => {
+      if (!m || typeof m !== "object") return;
+      const id = safeString(m["@_id"] || m.id || `media_${idx + 1}`);
+      const filename = safeString(m["@_name"] || m.filename || m.name || `photo_${idx + 1}.jpg`);
+      const path = safeString(m["@_path"] || m.path || m.uri || `media/${filename}`);
+      const ext = filename.split(".").pop().toLowerCase();
+      const mimeType = safeString(m["@_mime_type"] || m.mime_type || (["jpg", "jpeg", "png"].includes(ext) ? "image/jpeg" : ["mp4", "mov"].includes(ext) ? "video/mp4" : "application/octet-stream"));
+
+      media.push({
+        id,
+        filename,
+        path,
+        mimeType,
+        size: Number(m["@_size"] || m.size || 0),
+        created: normalizeTimestamp(m["@_created"] || m.created || m.date),
+        modified: normalizeTimestamp(m["@_modified"] || m.modified),
+        sha256: safeString(m["@_sha256"] || m.sha256 || m.hash),
+        category: ["jpg", "jpeg", "png", "webp"].includes(ext) ? "photo" : ["mp4", "mov"].includes(ext) ? "video" : ["mp3", "wav", "m4a"].includes(ext) ? "audio" : "document",
+        sourceApp: safeString(m["@_app"] || m.app || m.source, "Camera"),
+        deleted: Boolean(m["@_deleted"] === "true" || m.deleted === true),
+        provenance: {
+          artifactId: id,
+          sourceFile: reportSource,
+          sourceTable: "media_files",
+          sourceRecordId: id,
+          artifactType: ARTIFACT_TYPES.MEDIA,
+          parserVersion: PARSER_VERSION
+        }
+      });
+    });
+
+    // Also catalog image/video binaries from the container if not listed in XML
+    if (media.length === 0 && fileCatalog.length > 0) {
+      fileCatalog
+        .filter(f => !f.isDir && /\.(jpg|jpeg|png|mp4|mov|mp3|wav|webp)$/i.test(f.safePath))
+        .slice(0, 100)
+        .forEach((f, idx) => {
+          const filename = f.safePath.split("/").pop();
+          const ext = filename.split(".").pop().toLowerCase();
+          media.push({
+            id: `cat_media_${idx + 1}`,
+            filename,
+            path: f.safePath,
+            mimeType: ["jpg", "jpeg", "png"].includes(ext) ? "image/jpeg" : "video/mp4",
+            size: f.uncompressedSize,
+            created: new Date().toISOString(),
+            category: ["jpg", "jpeg", "png"].includes(ext) ? "photo" : "video",
+            sourceApp: "Device Filesystem",
+            deleted: false,
+            provenance: {
+              artifactId: `cat_media_${idx + 1}`,
+              sourceFile: f.safePath,
+              sourceTable: "filesystem",
+              sourceRecordId: f.safePath,
+              artifactType: ARTIFACT_TYPES.MEDIA,
+              parserVersion: PARSER_VERSION
+            }
+          });
+        });
+    }
+
+    return media;
+  }
+
+  _normalizeFiles(root, fileCatalog, reportSource) {
+    const rawFiles = ensureArray(
+      root.files?.file || 
+      root.filesystem?.file || 
+      root.files || 
+      []
+    );
+
+    const files = [];
+    rawFiles.forEach((f, idx) => {
+      if (!f || typeof f !== "object") return;
+      const id = safeString(f["@_id"] || f.id || `file_${idx + 1}`);
+      const filename = safeString(f["@_name"] || f.name || f.filename || `file_${idx + 1}`);
+      const path = safeString(f["@_path"] || f.path || `evidence/${filename}`);
+
+      files.push({
+        id,
+        path,
+        filename,
+        size: Number(f["@_size"] || f.size || 0),
+        created: normalizeTimestamp(f["@_created"] || f.created || f.date),
+        modified: normalizeTimestamp(f["@_modified"] || f.modified),
+        sha256: safeString(f["@_sha256"] || f.sha256 || f.hash),
+        deleted: Boolean(f["@_deleted"] === "true" || f.deleted === true),
+        provenance: {
+          artifactId: id,
+          sourceFile: reportSource,
+          sourceTable: "files",
+          sourceRecordId: id,
+          artifactType: ARTIFACT_TYPES.FILE_CREATED,
+          parserVersion: PARSER_VERSION
+        }
+      });
+    });
+
+    if (files.length === 0 && fileCatalog.length > 0) {
+      fileCatalog.slice(0, 100).forEach((f, idx) => {
+        files.push({
+          id: `cat_file_${idx + 1}`,
+          path: f.safePath,
+          filename: f.safePath.split("/").pop(),
+          size: f.uncompressedSize,
+          created: new Date().toISOString(),
+          deleted: false,
+          provenance: {
+            artifactId: `cat_file_${idx + 1}`,
+            sourceFile: f.safePath,
+            sourceTable: "container_entry",
+            sourceRecordId: f.safePath,
+            artifactType: ARTIFACT_TYPES.FILE_CREATED,
+            parserVersion: PARSER_VERSION
+          }
+        });
+      });
+    }
+
+    return files;
+  }
+
+  _normalizeSystemEvents(root, reportSource) {
+    const rawEvents = ensureArray(
+      root.system_events?.event || 
+      root.events?.event || 
+      root.system_events || 
+      []
+    );
+
+    const systemEvents = [];
+    rawEvents.forEach((ev, idx) => {
+      if (!ev || typeof ev !== "object") return;
+      const id = safeString(ev["@_id"] || ev.id || `sys_${idx + 1}`);
+      const eventType = safeString(ev["@_type"] || ev.type || ev["@_event_type"] || ev.event_type, "SYSTEM_EVENT");
+      const description = safeString(ev["@_description"] || ev.description || ev["@_content"] || ev.content || ev.message, "System state transition");
+
+      systemEvents.push({
+        id,
+        timestamp: normalizeTimestamp(ev["@_time"] || ev["@_timestamp"] || ev.timestamp || ev.time || ev.date),
+        eventType,
+        description,
+        source: safeString(ev["@_source"] || ev.source || ev.log, "System Logs"),
+        provenance: {
+          artifactId: id,
+          sourceFile: reportSource,
+          sourceTable: "system_events",
+          sourceRecordId: id,
+          artifactType: ARTIFACT_TYPES.SYSTEM_EVENT,
+          parserVersion: PARSER_VERSION
+        }
+      });
+    });
+    return systemEvents;
+  }
+
+  _normalizeDeletedArtifacts(root, messages, calls, contacts, reportSource) {
+    const deletedArtifacts = [];
+
+    // 1. Explicit deleted records node
+    const rawDeleted = ensureArray(
+      root.deleted_records?.record || 
+      root.deleted_artifacts?.artifact || 
+      root.deleted_records || 
+      []
+    );
+
+    rawDeleted.forEach((d, idx) => {
+      if (!d || typeof d !== "object") return;
+      const id = safeString(d["@_id"] || d.id || `del_${idx + 1}`);
+      deletedArtifacts.push({
+        id,
+        originalType: safeString(d.type || d.original_type, "message"),
+        timestamp: normalizeTimestamp(d.timestamp || d.time),
+        summary: safeString(d.summary || d.content || d.text, "Recovered deleted record"),
+        recoverySource: safeString(d.recovery_source || d.source, "SQLite WAL Journal / Unallocated Space"),
+        provenance: {
+          artifactId: id,
+          sourceFile: reportSource,
+          sourceTable: "deleted_artifacts",
+          sourceRecordId: id,
+          artifactType: "DELETED_RECOVERED",
+          parserVersion: PARSER_VERSION
+        }
+      });
+    });
+
+    // 2. Aggregate deleted flags from messages, calls, contacts
+    messages.filter(m => m.deleted).forEach(m => {
+      deletedArtifacts.push({
+        id: `del_${m.id}`,
+        originalType: "message",
+        timestamp: m.timestamp,
+        summary: `Recovered deleted ${m.sourceApp} message: "${m.body.substring(0, 60)}" (from ${m.sender} to ${m.recipient})`,
+        recoverySource: "SQLite Database WAL Journal",
+        provenance: m.provenance
+      });
+    });
+
+    calls.filter(c => c.deleted).forEach(c => {
+      deletedArtifacts.push({
+        id: `del_${c.id}`,
+        originalType: "call",
+        timestamp: c.timestamp,
+        summary: `Recovered deleted ${c.callType} call (${c.duration}s) between ${c.caller} and ${c.receiver}`,
+        recoverySource: "Call Log Database Free Blocks",
+        provenance: c.provenance
+      });
+    });
+
+    return deletedArtifacts;
+  }
+}

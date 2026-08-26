@@ -1,46 +1,120 @@
-import React, { useRef, useEffect, useState, useCallback } from "react";
+import React, { useRef, useEffect, useState } from "react";
 import * as d3 from "d3";
+import { Info } from "lucide-react";
 
 /**
- * ForceGraph — Interactive D3 force-directed graph for forensic correlation mapping.
- * Features:
- *   • Real physics simulation with draggable nodes
- *   • Zoom & pan via mouse/touch
- *   • Animated particle flow along links (data-flow effect)
- *   • Glow halos on nodes, color-coded by suspect type
- *   • Link thickness proportional to interaction count
- *   • Click node to select, hover tooltips
- *   • Responsive: fills parent container
+ * ForceGraph — High-Fidelity Forensic Correlation Mapping Component.
+ * Features concentric radar orbits, glowing node rings, custom SVG/Unicode icons per entity,
+ * and colored link badges matching the reference design.
  */
-const NODE_COLORS = {
-  suspect:   "#f43f5e",  // rose
-  associate: "#a855f7",  // purple
-  victim:    "#06b6d4",  // cyan
-  flagged:   "#f59e0b",  // amber
-  default:   "#6b7280",  // gray
-};
 
-const LINK_TYPE_COLORS = {
-  extortion:     "rgba(244, 63, 94, 0.5)",
-  coordination:  "rgba(168, 85, 247, 0.5)",
-  burner:        "rgba(245, 158, 11, 0.5)",
-  communication: "rgba(6, 182, 212, 0.5)",
-  data_transfer: "rgba(59, 130, 246, 0.5)",
-  none:          "rgba(107, 114, 128, 0.15)",
-  default:       "rgba(107, 114, 128, 0.35)",
-};
+// Helper to determine node type, color, labelType, and icon based on entity data
+function getNodeMeta(node) {
+  const id = node.id.toLowerCase();
+  const type = node.type ? node.type.toLowerCase() : "";
 
-export default function ForceGraph({ graphData, onNodeSelect, selectedNodeId }) {
+  if (id.includes("server") || id.includes("db") || id.includes("database") || id.includes("aegis") || id.includes("finance") || id.includes("hr")) {
+    return {
+      color: id.includes("finance") ? "#10b981" : "#a855f7",
+      labelType: "ASSET",
+      role: id.includes("finance") ? "Finance DB" : "DB Server",
+      icon: "🖥️"
+    };
+  } else if (id.includes("usb") || id.includes("device") || id.includes("phone")) {
+    return {
+      color: "#3b82f6",
+      labelType: "DEVICE",
+      role: "Device",
+      icon: "📱"
+    };
+  } else if (id.includes("ext") || id.includes("ip") || id.includes("203.")) {
+    return {
+      color: "#10b981",
+      labelType: "EXTERNAL",
+      role: "External IP",
+      icon: "🌐"
+    };
+  } else if (type === "suspect" || id.includes("vance") || id.includes("ethan") || id.includes("s-1") || id.includes("s-3")) {
+    return {
+      color: "#f43f5e",
+      labelType: "SUSPECT",
+      role: "Suspect",
+      icon: "🕵️"
+    };
+  } else if (type === "flagged" || id.includes("wei") || id.includes("burner")) {
+    return {
+      color: "#f59e0b",
+      labelType: "FLAGGED",
+      role: "Flagged Node",
+      icon: "⚠️"
+    };
+  }
+  
+  // Fallback default mapping
+  return {
+    color: "#a855f7",
+    labelType: "ASSOCIATE",
+    role: "Associate",
+    icon: "👤"
+  };
+}
+
+// Helper to assign radial distance based on node type
+function getNodeRadius(node) {
+  const meta = getNodeMeta(node);
+  switch (meta.labelType) {
+    case "ASSET":
+      return 80;
+    case "DEVICE":
+      return 130;
+    case "EXTERNAL":
+      return 180;
+    case "SUSPECT":
+      return 220;
+    case "FLAGGED":
+      return 260;
+    default:
+      return 150;
+  }
+}
+
+// Maps dataset link types onto standard interaction colors & names
+function getLinkMeta(type) {
+  const t = type ? type.toLowerCase() : "";
+  if (t.includes("call") || t.includes("voice")) {
+    return { color: "#3b82f6", name: "Call" };
+  } else if (t.includes("whatsapp") || t.includes("chat") || t.includes("signal") || t.includes("burner") || t.includes("message") || t.includes("coordination")) {
+    return { color: "#10b981", name: "WhatsApp" };
+  } else if (t.includes("email") || t.includes("mail")) {
+    return { color: "#a855f7", name: "Email" };
+  } else if (t.includes("file") || t.includes("transfer") || t.includes("data") || t.includes("extortion")) {
+    return { color: "#f97316", name: "File Transfer" };
+  } else if (t.includes("suspicious") || t.includes("danger") || t.includes("threat")) {
+    return { color: "#ef4444", name: "Suspicious" };
+  }
+  return { color: "#3b82f6", name: "Call" };
+}
+
+export default function ForceGraph({ 
+  graphData, 
+  onNodeSelect, 
+  selectedNodeId,
+  timeRange = "Last 30 Days",
+  viewMode = "All Interactions",
+  riskFilter = "All Risks",
+  entityFilter = [],
+  strengthThreshold = 0,
+  activeCase = null,
+  brushedRange = null
+}) {
   const svgRef = useRef(null);
   const containerRef = useRef(null);
-  const simulationRef = useRef(null);
   const [dimensions, setDimensions] = useState({ width: 800, height: 500 });
 
-  // Observe container size
+  // Keep responsive size updated
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
-
     const ro = new ResizeObserver(entries => {
       for (const entry of entries) {
         const { width, height } = entry.contentRect;
@@ -53,182 +127,218 @@ export default function ForceGraph({ graphData, onNodeSelect, selectedNodeId }) 
     return () => ro.disconnect();
   }, []);
 
-  // Main D3 render
+  // Main Render loop
   useEffect(() => {
     if (!graphData || !svgRef.current) return;
-
     const { width, height } = dimensions;
     const svg = d3.select(svgRef.current);
-
-    // Clear previous
     svg.selectAll("*").remove();
 
-    // Deep clone data so D3 can mutate it
-    const nodes = graphData.nodes.map(n => ({ ...n }));
-    const links = graphData.links
-      .filter(l => l.value > 0)
-      .map(l => ({ ...l }));
+    // 1. FILTER NODES & LINKS CLIENT-SIDE
+    let filteredNodes = graphData.nodes.map(n => ({ ...n }));
+    let filteredLinks = graphData.links.map(l => ({ ...l }));
 
-    // ── Defs: gradients, glows, arrow markers ──
+    // A. Filter by dynamic Time Range or Brushed Range Selection
+    if (activeCase && activeCase.timeline && activeCase.timeline.length > 0) {
+      const timestamps = activeCase.timeline.map(t => new Date(t.timestamp).getTime()).filter(t => !isNaN(t));
+      const maxTime = timestamps.length > 0 ? Math.max(...timestamps) : Date.now();
+      
+      let cutoffTime = 0;
+      let rangeEnd = maxTime;
+
+      if (brushedRange && brushedRange[0] && brushedRange[1]) {
+        cutoffTime = new Date(brushedRange[0]).getTime();
+        rangeEnd = new Date(brushedRange[1]).getTime();
+      } else {
+        if (timeRange === "Last 24 Hours") {
+          cutoffTime = maxTime - 24 * 60 * 60 * 1000;
+        } else if (timeRange === "Last 7 Days") {
+          cutoffTime = maxTime - 7 * 24 * 60 * 60 * 1000;
+        } else if (timeRange === "Last 30 Days") {
+          cutoffTime = maxTime - 30 * 24 * 60 * 60 * 1000;
+        }
+      }
+
+      if (cutoffTime > 0 || (brushedRange && brushedRange[0])) {
+        // Find communication events that fall within this window
+        const validEvents = activeCase.timeline.filter(t => {
+          const tTime = new Date(t.timestamp).getTime();
+          return !isNaN(tTime) && tTime >= cutoffTime && tTime <= rangeEnd;
+        });
+
+        // Compute dynamic link weights (value) based on events in time range
+        // Create an interaction counter for each link pair
+        const pairKeyCounts = {};
+        validEvents.forEach(e => {
+          if (e.actor && e.recipient && e.recipient !== "None") {
+            const key1 = `${e.actor}::${e.recipient}`;
+            const key2 = `${e.recipient}::${e.actor}`;
+            pairKeyCounts[key1] = (pairKeyCounts[key1] || 0) + 1;
+            pairKeyCounts[key2] = (pairKeyCounts[key2] || 0) + 1;
+          }
+        });
+
+        // Update link values
+        filteredLinks = filteredLinks.map(l => {
+          const directKey = `${l.source}::${l.target}`;
+          const reverseKey = `${l.target}::${l.source}`;
+          const newValue = pairKeyCounts[directKey] || pairKeyCounts[reverseKey] || 0;
+          return { ...l, value: newValue };
+        });
+
+        // Recalculate node communication counts
+        const nodeEventCounts = {};
+        validEvents.forEach(e => {
+          if (e.actor) {
+            nodeEventCounts[e.actor] = (nodeEventCounts[e.actor] || 0) + 1;
+          }
+          if (e.recipient && e.recipient !== "None") {
+            nodeEventCounts[e.recipient] = (nodeEventCounts[e.recipient] || 0) + 1;
+          }
+        });
+
+        filteredNodes = filteredNodes.map(n => ({
+          ...n,
+          count: nodeEventCounts[n.id] || 0
+        }));
+      }
+    }
+
+    // B. Filter by Risk level (View Mode)
+    if (viewMode === "High Risk Only" || riskFilter === "High Risk") {
+      filteredNodes = filteredNodes.filter(n => n.type === "suspect" || n.type === "flagged");
+      const validNodeIds = new Set(filteredNodes.map(n => n.id));
+      filteredLinks = filteredLinks.filter(l => validNodeIds.has(l.source) && validNodeIds.has(l.target));
+    } else if (riskFilter === "Flagged Only") {
+      filteredNodes = filteredNodes.filter(n => n.type === "flagged");
+      const validNodeIds = new Set(filteredNodes.map(n => n.id));
+      filteredLinks = filteredLinks.filter(l => validNodeIds.has(l.source) && validNodeIds.has(l.target));
+    }
+
+    // C. Filter by Entity Subtype/Filter (Multiselect checklist)
+    if (entityFilter && entityFilter.length > 0) {
+      filteredNodes = filteredNodes.filter(n => {
+        const meta = getNodeMeta(n);
+        return entityFilter.includes(meta.labelType);
+      });
+      const validNodeIds = new Set(filteredNodes.map(n => n.id));
+      filteredLinks = filteredLinks.filter(l => validNodeIds.has(l.source) && validNodeIds.has(l.target));
+    }
+
+    // D. Filter by Relationship Strength Threshold (link value)
+    if (strengthThreshold > 0) {
+      filteredLinks = filteredLinks.filter(l => l.value >= strengthThreshold);
+      // Keep only nodes that have at least one link after strength filter, or are suspect/flagged
+      const connectedNodeIds = new Set();
+      filteredLinks.forEach(l => {
+        connectedNodeIds.add(l.source);
+        connectedNodeIds.add(l.target);
+      });
+      filteredNodes = filteredNodes.filter(n => connectedNodeIds.has(n.id) || n.type === "suspect" || n.type === "flagged");
+    }
+
+    // Ensure links with <= 0 value are hidden
+    filteredLinks = filteredLinks.filter(l => l.value > 0);
+
     const defs = svg.append("defs");
 
-    // Glow filter
-    const glow = defs.append("filter")
-      .attr("id", "nodeGlow")
-      .attr("x", "-50%").attr("y", "-50%")
-      .attr("width", "200%").attr("height", "200%");
-    glow.append("feGaussianBlur").attr("stdDeviation", "4").attr("result", "blur");
-    glow.append("feComposite").attr("in", "SourceGraphic").attr("in2", "blur").attr("operator", "over");
 
-    // Stronger glow for selected node
-    const glowStrong = defs.append("filter")
-      .attr("id", "nodeGlowStrong")
-      .attr("x", "-80%").attr("y", "-80%")
-      .attr("width", "260%").attr("height", "260%");
-    glowStrong.append("feGaussianBlur").attr("stdDeviation", "8").attr("result", "blur");
-    glowStrong.append("feComposite").attr("in", "SourceGraphic").attr("in2", "blur").attr("operator", "over");
+    // Glow halos
+    const addGlow = (id, deviation) => {
+      const glow = defs.append("filter").attr("id", id).attr("x", "-50%").attr("y", "-50%").attr("width", "200%").attr("height", "200%");
+      glow.append("feGaussianBlur").attr("stdDeviation", deviation).attr("result", "blur");
+      glow.append("feComposite").attr("in", "SourceGraphic").attr("in2", "blur").attr("operator", "over");
+    };
+    addGlow("nodeGlow", 6);
+    addGlow("nodeGlowStrong", 12);
+    addGlow("linkGlow", 2);
 
-    // Link glow
-    const linkGlow = defs.append("filter")
-      .attr("id", "linkGlow")
-      .attr("x", "-20%").attr("y", "-20%")
-      .attr("width", "140%").attr("height", "140%");
-    linkGlow.append("feGaussianBlur").attr("stdDeviation", "2").attr("result", "blur");
-    linkGlow.append("feComposite").attr("in", "SourceGraphic").attr("in2", "blur").attr("operator", "over");
-
-    // Arrow markers per link type
-    Object.entries(LINK_TYPE_COLORS).forEach(([type, color]) => {
-      defs.append("marker")
-        .attr("id", `arrow-${type}`)
-        .attr("viewBox", "0 0 10 10")
-        .attr("refX", 28)
-        .attr("refY", 5)
-        .attr("markerWidth", 5)
-        .attr("markerHeight", 5)
-        .attr("orient", "auto-start-reverse")
-        .append("path")
-        .attr("d", "M 0 0 L 10 5 L 0 10 z")
-        .attr("fill", color.replace(/[\d.]+\)$/, "0.8)"));
-    });
-
-    // Radial gradient for background
-    const bgGrad = defs.append("radialGradient")
-      .attr("id", "bgRadial")
-      .attr("cx", "50%").attr("cy", "50%").attr("r", "60%");
-    bgGrad.append("stop").attr("offset", "0%").attr("stop-color", "rgba(6, 182, 212, 0.03)");
-    bgGrad.append("stop").attr("offset", "100%").attr("stop-color", "rgba(0, 0, 0, 0)");
-
-    // ── Container group with zoom ──
     const g = svg.append("g");
 
-    // Background rect for zoom
+    // Click background to clear selection
     svg.insert("rect", ":first-child")
       .attr("width", width)
       .attr("height", height)
-      .attr("fill", "url(#bgRadial)")
-      .style("pointer-events", "all");
+      .attr("fill", "transparent")
+      .style("pointer-events", "all")
+      .on("click", () => onNodeSelect && onNodeSelect(null));
 
-    // Grid lines (subtle)
-    const gridGroup = g.append("g").attr("class", "grid-lines");
-    for (let x = 0; x < width; x += 60) {
-      gridGroup.append("line")
-        .attr("x1", x).attr("y1", 0).attr("x2", x).attr("y2", height)
-        .attr("stroke", "rgba(255,255,255,0.015)").attr("stroke-width", 0.5);
-    }
-    for (let y = 0; y < height; y += 60) {
-      gridGroup.append("line")
-        .attr("x1", 0).attr("y1", y).attr("x2", width).attr("y2", y)
-        .attr("stroke", "rgba(255,255,255,0.015)").attr("stroke-width", 0.5);
-    }
-
-    // Zoom behavior
-    const zoomBehavior = d3.zoom()
-      .scaleExtent([0.3, 4])
-      .on("zoom", (event) => {
-        g.attr("transform", event.transform);
-      });
-    svg.call(zoomBehavior);
-
-    // ── Force simulation ──
-    const simulation = d3.forceSimulation(nodes)
-      .force("link", d3.forceLink(links).id(d => d.id).distance(d => 180 - d.value * 15))
-      .force("charge", d3.forceManyBody().strength(-500))
-      .force("center", d3.forceCenter(width / 2, height / 2))
-      .force("collision", d3.forceCollide().radius(50))
-      .force("x", d3.forceX(width / 2).strength(0.05))
-      .force("y", d3.forceY(height / 2).strength(0.05));
-
-    simulationRef.current = simulation;
-
-    // ── Links ──
-    const linkGroup = g.append("g").attr("class", "links");
-
-    const linkElements = linkGroup.selectAll("line")
-      .data(links)
-      .join("line")
-      .attr("stroke", d => LINK_TYPE_COLORS[d.type] || LINK_TYPE_COLORS.default)
-      .attr("stroke-width", d => Math.max(1.5, d.value * 2))
-      .attr("stroke-dasharray", d => d.type === "burner" ? "6,4" : "none")
-      .attr("filter", "url(#linkGlow)")
-      .attr("marker-end", d => `url(#arrow-${d.type || "default"})`)
-      .style("opacity", 0.7);
-
-    // Link value labels
-    const linkLabels = linkGroup.selectAll("text")
-      .data(links)
-      .join("text")
-      .attr("fill", "rgba(255,255,255,0.4)")
-      .attr("font-size", "9px")
-      .attr("font-family", "var(--font-mono, monospace)")
-      .attr("text-anchor", "middle")
-      .text(d => `${d.value} ${d.type}`);
-
-    // ── Animated particles on links ──
-    const particleGroup = g.append("g").attr("class", "particles");
-    const particleData = [];
-
-    links.forEach((link, i) => {
-      for (let p = 0; p < Math.max(1, link.value); p++) {
-        particleData.push({
-          linkIndex: i,
-          offset: p / Math.max(1, link.value),
-          speed: 0.002 + Math.random() * 0.003,
-          link
-        });
-      }
+    // Concentric Dashed Radar Rings
+    const rings = [70, 130, 200, 280];
+    rings.forEach(radius => {
+      g.append("circle")
+        .attr("cx", width / 2)
+        .attr("cy", height / 2)
+        .attr("r", radius)
+        .attr("fill", "none")
+        .attr("stroke", "rgba(255,255,255,0.03)")
+        .attr("stroke-width", 1)
+        .attr("stroke-dasharray", "4,6");
     });
 
-    const particles = particleGroup.selectAll("circle")
-      .data(particleData)
-      .join("circle")
-      .attr("r", 2)
-      .attr("fill", d => {
-        const color = NODE_COLORS[d.link.type] || NODE_COLORS.default;
-        return color;
-      })
-      .style("opacity", 0.7);
+    const zoomBehavior = d3.zoom()
+      .scaleExtent([0.5, 3])
+      .on("zoom", (event) => g.attr("transform", event.transform));
+    svg.call(zoomBehavior);
 
-    // ── Nodes ──
+    // Forces setup
+    const simulation = d3.forceSimulation(filteredNodes)
+      .force("radial", d3.forceRadial(d => getNodeRadius(d), width / 2, height / 2).strength(0.5))
+      .force("link", d3.forceLink(filteredLinks).id(d => d.id).distance(150))
+      .force("charge", d3.forceManyBody().strength(-400))
+      .force("center", d3.forceCenter(width / 2, height / 2))
+      .force("collision", d3.forceCollide().radius(60));
+
+    // Render links
+    const linkGroup = g.append("g").attr("class", "links");
+    const linkElements = linkGroup.selectAll("g")
+      .data(filteredLinks)
+      .join("g");
+
+    const linkLines = linkElements.append("line")
+      .attr("stroke", d => getLinkMeta(d.type).color)
+      .attr("stroke-width", 1.8)
+      .attr("filter", "url(#linkGlow)")
+      .style("opacity", 0.65);
+
+    // Numbered link badges centered along lines
+    const linkBadges = linkElements.append("g")
+      .style("cursor", "default");
+
+    linkBadges.append("rect")
+      .attr("width", 22)
+      .attr("height", 14)
+      .attr("rx", 3)
+      .attr("fill", "#0a0f1a")
+      .attr("stroke", d => getLinkMeta(d.type).color)
+      .attr("stroke-width", 1)
+      .style("opacity", 0.95);
+
+    linkBadges.append("text")
+      .attr("fill", d => getLinkMeta(d.type).color)
+      .attr("font-size", "8.5px")
+      .attr("font-weight", 800)
+      .attr("font-family", "var(--font-mono, monospace)")
+      .attr("text-anchor", "middle")
+      .attr("dy", "10px");
+
+    // Render nodes
     const nodeGroup = g.append("g").attr("class", "nodes");
-
     const nodeElements = nodeGroup.selectAll("g")
-      .data(nodes)
+      .data(filteredNodes)
       .join("g")
       .style("cursor", "pointer")
       .call(d3.drag()
         .on("start", (event, d) => {
-          if (!event.active) simulation.alphaTarget(0.3).restart();
-          d.fx = d.x;
-          d.fy = d.y;
+          if (!event.active) simulation.alphaTarget(0.2).restart();
+          d.fx = d.x; d.fy = d.y;
         })
         .on("drag", (event, d) => {
-          d.fx = event.x;
-          d.fy = event.y;
+          d.fx = event.x; d.fy = event.y;
         })
         .on("end", (event, d) => {
           if (!event.active) simulation.alphaTarget(0);
-          d.fx = null;
-          d.fy = null;
+          d.fx = null; d.fy = null;
         })
       )
       .on("click", (event, d) => {
@@ -236,175 +346,121 @@ export default function ForceGraph({ graphData, onNodeSelect, selectedNodeId }) 
         onNodeSelect && onNodeSelect(d);
       });
 
-    // Outer glow halo
+    // Node outer glowing halo ring
     nodeElements.append("circle")
-      .attr("r", d => 24 + d.count * 2)
-      .attr("fill", d => {
-        const c = NODE_COLORS[d.type] || NODE_COLORS.default;
-        return c.replace(")", ", 0.08)").replace("rgb", "rgba");
-      })
-      .attr("stroke", "none");
-
-    // Pulse ring
-    nodeElements.append("circle")
-      .attr("class", "pulse-ring")
-      .attr("r", d => 20 + d.count)
+      .attr("r", 26)
       .attr("fill", "none")
-      .attr("stroke", d => NODE_COLORS[d.type] || NODE_COLORS.default)
-      .attr("stroke-width", 1)
-      .style("opacity", 0.3);
-
-    // Main node circle
-    nodeElements.append("circle")
-      .attr("class", "main-node")
-      .attr("r", d => 14 + d.count * 1.5)
-      .attr("fill", d => NODE_COLORS[d.type] || NODE_COLORS.default)
-      .attr("stroke", d => d.id === selectedNodeId ? "#ffffff" : "rgba(255,255,255,0.2)")
-      .attr("stroke-width", d => d.id === selectedNodeId ? 3 : 1.5)
+      .attr("stroke", d => getNodeMeta(d).color)
+      .attr("stroke-width", 2)
+      .style("opacity", d => d.id === selectedNodeId ? 0.8 : 0.25)
       .attr("filter", d => d.id === selectedNodeId ? "url(#nodeGlowStrong)" : "url(#nodeGlow)");
 
-    // Inner bright core
+    // Inner node circle
     nodeElements.append("circle")
-      .attr("r", d => 5 + d.count * 0.5)
-      .attr("fill", "rgba(255,255,255,0.25)");
+      .attr("r", 18)
+      .attr("fill", "#0a0f1a")
+      .attr("stroke", d => getNodeMeta(d).color)
+      .attr("stroke-width", 1.5);
 
-    // Node labels
-    nodeElements.append("text")
-      .attr("dy", d => 28 + d.count * 1.5)
-      .attr("text-anchor", "middle")
-      .attr("fill", "#e5e7eb")
-      .attr("font-size", "11px")
-      .attr("font-weight", d => d.id === selectedNodeId ? 700 : 500)
-      .attr("font-family", "var(--font-sans, system-ui)")
-      .text(d => d.id);
-
-    // Type label below name
-    nodeElements.append("text")
-      .attr("dy", d => 42 + d.count * 1.5)
-      .attr("text-anchor", "middle")
-      .attr("fill", d => NODE_COLORS[d.type] || NODE_COLORS.default)
-      .attr("font-size", "8px")
-      .attr("font-weight", 600)
-      .attr("text-transform", "uppercase")
-      .attr("font-family", "var(--font-mono, monospace)")
-      .text(d => d.type.toUpperCase());
-
-    // Count badge
+    // Draw Unicode / Emoji Icon inside node
     nodeElements.append("text")
       .attr("text-anchor", "middle")
-      .attr("dy", "0.35em")
-      .attr("fill", "white")
+      .attr("dy", "5px")
+      .attr("font-size", "14px")
+      .text(d => getNodeMeta(d).icon);
+
+    // Text labels
+    // Entity ID Name
+    nodeElements.append("text")
+      .attr("dy", 38)
+      .attr("text-anchor", "middle")
+      .attr("fill", "#ffffff")
       .attr("font-size", "10px")
       .attr("font-weight", 700)
-      .attr("font-family", "var(--font-mono, monospace)")
-      .text(d => d.count);
+      .text(d => d.id);
 
-    // ── Tick function ──
-    let t = 0;
+    // Node Type label
+    nodeElements.append("text")
+      .attr("dy", 48)
+      .attr("text-anchor", "middle")
+      .attr("fill", d => getNodeMeta(d).color)
+      .attr("font-size", "7.5px")
+      .attr("font-weight", 800)
+      .text(d => getNodeMeta(d).labelType);
+
+    // Update positions on tick
     simulation.on("tick", () => {
-      t += 1;
-
-      linkElements
+      linkLines
         .attr("x1", d => d.source.x)
         .attr("y1", d => d.source.y)
         .attr("x2", d => d.target.x)
         .attr("y2", d => d.target.y);
 
-      linkLabels
-        .attr("x", d => (d.source.x + d.target.x) / 2)
-        .attr("y", d => (d.source.y + d.target.y) / 2 - 8);
+      linkBadges
+        .attr("transform", d => {
+          const cx = (d.source.x + d.target.x) / 2;
+          const cy = (d.source.y + d.target.y) / 2;
+          return `translate(${cx - 11}, ${cy - 7})`;
+        });
+
+      linkBadges.select("text")
+        .text(d => d.value)
+        .attr("dx", 11);
 
       nodeElements.attr("transform", d => `translate(${d.x}, ${d.y})`);
-
-      // Animate particles along links
-      particles.attr("cx", d => {
-        const link = links[d.linkIndex];
-        if (!link || !link.source || !link.target) return 0;
-        const progress = ((t * d.speed + d.offset) % 1);
-        return link.source.x + (link.target.x - link.source.x) * progress;
-      }).attr("cy", d => {
-        const link = links[d.linkIndex];
-        if (!link || !link.source || !link.target) return 0;
-        const progress = ((t * d.speed + d.offset) % 1);
-        return link.source.y + (link.target.y - link.source.y) * progress;
-      });
     });
 
-    // Pulse animation
-    const pulseAnim = () => {
-      nodeElements.selectAll(".pulse-ring")
-        .transition()
-        .duration(2000)
-        .attr("r", d => 30 + d.count * 2)
-        .style("opacity", 0)
-        .transition()
-        .duration(0)
-        .attr("r", d => 20 + d.count)
-        .style("opacity", 0.3)
-        .on("end", pulseAnim);
-    };
-    pulseAnim();
-
-    // Click on background to deselect
-    svg.on("click", () => {
-      onNodeSelect && onNodeSelect(null);
-    });
-
-    // Cleanup
-    return () => {
-      simulation.stop();
-    };
-  }, [graphData, dimensions, selectedNodeId]);
+    return () => simulation.stop();
+  }, [graphData, dimensions, selectedNodeId, viewMode, riskFilter, entityFilter, strengthThreshold]);
 
   return (
-    <div ref={containerRef} style={{ width: "100%", height: "100%", minHeight: "450px", position: "relative" }}>
+    <div ref={containerRef} style={{ width: "100%", height: "100%", minHeight: "500px", display: "flex", flexDirection: "column", position: "relative", backgroundColor: "#070c16", borderRadius: "8px", border: "1px solid var(--border-color)", padding: "1rem" }}>
       <svg
         ref={svgRef}
-        width={dimensions.width}
-        height={dimensions.height}
-        style={{ 
-          display: "block", 
-          background: "radial-gradient(ellipse at center, rgba(6,182,212,0.03) 0%, transparent 70%)",
-          borderRadius: "8px"
-        }}
+        width={dimensions.width - 32}
+        height={dimensions.height - 40}
+        style={{ display: "block", background: "radial-gradient(circle at center, #0a0f1d 0%, #070a13 100%)", borderRadius: "6px" }}
       />
-      {/* Legend */}
+
+      {/* Legend Block */}
       <div style={{
         position: "absolute",
-        bottom: "0.75rem",
-        left: "0.75rem",
+        bottom: "1.5rem",
+        left: "1.5rem",
         display: "flex",
-        gap: "0.75rem",
-        flexWrap: "wrap",
-        padding: "0.4rem 0.6rem",
-        background: "rgba(10, 15, 26, 0.85)",
-        backdropFilter: "blur(8px)",
+        flexDirection: "column",
+        gap: "0.4rem",
+        padding: "0.6rem 0.8rem",
+        background: "rgba(10, 15, 26, 0.9)",
         border: "1px solid rgba(255,255,255,0.08)",
         borderRadius: "6px",
-        fontSize: "0.68rem",
+        fontSize: "0.7rem",
         color: "#9ca3af"
       }}>
-        {Object.entries(NODE_COLORS).filter(([k]) => k !== "default").map(([type, color]) => (
-          <span key={type} style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-            <span style={{ width: 8, height: 8, borderRadius: "50%", background: color, display: "inline-block", boxShadow: `0 0 6px ${color}` }} />
-            {type.charAt(0).toUpperCase() + type.slice(1)}
-          </span>
-        ))}
+        <div style={{ display: "flex", alignItems: "center", gap: "6px", borderBottom: "1px solid rgba(255,255,255,0.06)", paddingBottom: "0.3rem", marginBottom: "0.2rem", fontWeight: 700, color: "#fff" }}>
+          <span>Interaction Map Legend</span>
+        </div>
+        <span style={{ display: "flex", alignItems: "center", gap: "6px" }}><span style={{ width: 12, height: 2, background: "#3b82f6", display: "inline-block" }} /> Call</span>
+        <span style={{ display: "flex", alignItems: "center", gap: "6px" }}><span style={{ width: 12, height: 2, background: "#10b981", display: "inline-block" }} /> WhatsApp</span>
+        <span style={{ display: "flex", alignItems: "center", gap: "6px" }}><span style={{ width: 12, height: 2, background: "#a855f7", display: "inline-block" }} /> Email</span>
+        <span style={{ display: "flex", alignItems: "center", gap: "6px" }}><span style={{ width: 12, height: 2, background: "#f97316", display: "inline-block" }} /> File Transfer</span>
+        <span style={{ display: "flex", alignItems: "center", gap: "6px" }}><span style={{ width: 12, height: 2, background: "#ef4444", display: "inline-block" }} /> Suspicious</span>
       </div>
-      {/* Controls hint */}
+
       <div style={{
         position: "absolute",
-        top: "0.75rem",
-        right: "0.75rem",
+        bottom: "1.5rem",
+        right: "1.5rem",
         padding: "0.3rem 0.5rem",
         background: "rgba(10, 15, 26, 0.8)",
-        border: "1px solid rgba(255,255,255,0.08)",
+        border: "1px solid rgba(255,255,255,0.06)",
         borderRadius: "4px",
         fontSize: "0.65rem",
         color: "#6b7280"
       }}>
-        Drag nodes • Scroll to zoom • Click to select
+        Drag nodes • Scroll to Zoom
       </div>
     </div>
   );
 }
+

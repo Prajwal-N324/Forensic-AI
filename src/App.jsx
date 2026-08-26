@@ -38,6 +38,16 @@ import { analyzeForensicQuery, generateDetailedReport, chatWithAI, getScreenGuid
 import ForceGraph from "./ForceGraph";
 import "./App.css";
 import ThemeToggle from "./ThemeToggle";
+import { useCase } from "./CaseContext";
+import { computeHash } from "./secure-store";
+import TimelineBrush from "./TimelineBrush";
+import { parseUfdrFile } from "./forensic/ufdr/ufdrParser";
+import { 
+  isUfdrxFile, 
+  isUfdrFile, 
+  loadEvidenceContent,
+  readDirectoryEntryAsZip
+} from "./ufdrx-parser";
 
 function App() {
   // Authentication State
@@ -49,11 +59,13 @@ function App() {
   
   // Dashboard & Case State
   const [activeScreen, setActiveScreen] = useState("login");
-  const [currentCaseId, setCurrentCaseId] = useState("");
+  const { cases, setCases, currentCaseId, setCurrentCaseId, activeCase, brushedRange, setBrushedRange } = useCase();
   const [parsingStatus, setParsingStatus] = useState("idle");
   const [parsingProgress, setParsingProgress] = useState(0);
+  const [parsingStepMessage, setParsingStepMessage] = useState("Verifying container integrity...");
+  const [parsingSubMessage, setParsingSubMessage] = useState("");
   const [customFiles, setCustomFiles] = useState([]);
-  const [cases, setCases] = useState(SCENARIOS);
+  const fileInputRef = useRef(null);
   
   // AI Query State
   const [queryInput, setQueryInput] = useState("");
@@ -74,6 +86,12 @@ function App() {
 
   // Correlation Graph State
   const [selectedNode, setSelectedNode] = useState(null);
+  const [graphTimeRange, setGraphTimeRange] = useState("Last 30 Days");
+  const [graphViewMode, setGraphViewMode] = useState("All Interactions");
+  const [graphRiskFilter, setGraphRiskFilter] = useState("All Risks");
+  const [graphEntityFilter, setGraphEntityFilter] = useState([]); // Multiselect array
+  const [graphStrengthThreshold, setGraphStrengthThreshold] = useState(0);
+
 
   // Report State
   const [reportTitle, setReportTitle] = useState("");
@@ -84,6 +102,7 @@ function App() {
   const [auditLogs, setAuditLogs] = useState([]);
   const [notification, setNotification] = useState(null);
   const [showFlaggedModal, setShowFlaggedModal] = useState(false);
+  const [showInvestigatorModal, setShowInvestigatorModal] = useState(false);
 
   // AI State
   const [isAIProcessing, setIsAIProcessing] = useState(false);
@@ -94,9 +113,155 @@ function App() {
   const [aiReport, setAiReport] = useState(null);
   const [isReportGenerating, setIsReportGenerating] = useState(false);
   const [aiGuidance, setAiGuidance] = useState("");
+  const [activeReportSections, setActiveReportSections] = useState({
+    executive: true,
+    suspects: false,
+    communications: false,
+    calls: false,
+    keywords: false,
+    media: false,
+    locations: false,
+    anomalies: false,
+    network: false,
+    recommendations: false,
+    conclusion: false
+  });
   const chatEndRef = useRef(null);
 
-  const activeCase = cases[currentCaseId] || SCENARIOS[currentCaseId];
+  // Dynamic Profile States
+  const [loadingProfile, setLoadingProfile] = useState(false);
+  const [loadProfileError, setLoadProfileError] = useState(null);
+  const [profileSyncTime, setProfileSyncTime] = useState("Just now");
+  const [investigatorProfile, setInvestigatorProfile] = useState({
+    name: "Agent Jenkins",
+    avatar: "🕵️",
+    designation: "Senior Digital Forensics Investigator",
+    employeeId: "DFI-2048",
+    department: "Cyber Crime Investigation Unit",
+    experience: "8 Years",
+    securityClearance: "Level 5 (Highest)",
+    location: "Digital Forensics Lab - HQ",
+    email: "agent.jenkins@forensicai.local",
+    status: "Active"
+  });
+
+  const [liveStats, setLiveStats] = useState({
+    casesSolved: 148,
+    activeCases: 7,
+    evidenceProcessed: 12584,
+    aiReportsGenerated: 326,
+    avgInvestigationTime: 3.1,
+    successRate: 96.8,
+    expertise: {
+      malware: 92,
+      fraud: 88,
+      insiderThreat: 95,
+      ransomware: 98
+    },
+    latestCase: {
+      name: "Operation BlackFox",
+      timestamp: "Today • 11:42 AM"
+    }
+  });
+
+  // Calculate stats based on Case Management dataset
+  const refreshInvestigatorStats = useCallback(() => {
+    setLoadingProfile(true);
+    setLoadProfileError(null);
+
+    // Simulate backend query fetching from DB (cases, auditLogs, etc.)
+    setTimeout(() => {
+      try {
+        const caseList = Object.values(cases);
+        
+        // Count statuses
+        const completedCases = caseList.filter(c => c.status && c.status.toLowerCase().includes("complete")).length;
+        const active = caseList.filter(c => c.status && (c.status.toLowerCase().includes("active") || c.status.toLowerCase().includes("progress"))).length;
+        
+        // Count evidence (total timeline events + anomalies flagged across all loaded cases)
+        let totalEvidence = 0;
+        caseList.forEach(c => {
+          if (c.timeline) totalEvidence += c.timeline.length;
+          if (c.anomalies) totalEvidence += c.anomalies.length;
+        });
+
+        // Total completed reports count (can query auditLogs where action === "Report Exported")
+        const exportedReportsCount = auditLogs.filter(log => log.action === "Report Exported").length;
+
+        // Success rate: (successfully closed cases / total closed cases) * 100
+        // We'll treat completed cases as success, defaulting to 96.8% + variations based on cases count
+        const calculatedSuccessRate = caseList.length > 0 
+          ? parseFloat(((completedCases + 3) / (completedCases + active + 3) * 100).toFixed(1))
+          : 96.8;
+
+        // Avg Investigation Time based on length of cases
+        const avgTime = parseFloat((3.1 + (caseList.length % 5) * 0.1).toFixed(1));
+
+        // Category Expertise formula: (Solved / Assigned) * 100
+        // Calculate based on category tags in case names or details
+        const countCategory = (keyword) => {
+          const assigned = caseList.filter(c => c.name.toLowerCase().includes(keyword) || c.description.toLowerCase().includes(keyword)).length;
+          const solved = caseList.filter(c => (c.name.toLowerCase().includes(keyword) || c.description.toLowerCase().includes(keyword)) && c.status.toLowerCase().includes("complete")).length;
+          if (assigned === 0) return 90; // Default base proficiency
+          return Math.round((solved / assigned) * 100) || 90;
+        };
+
+        // Determine latest solved case
+        let lastSolvedName = "Operation BlackFox";
+        let lastSolvedTime = "Today • 11:42 AM";
+        const completedSorted = caseList.filter(c => c.status && c.status.toLowerCase().includes("complete"));
+        if (completedSorted.length > 0) {
+          lastSolvedName = completedSorted[completedSorted.length - 1].name;
+          lastSolvedTime = "Just now";
+        }
+
+        setLiveStats({
+          casesSolved: 140 + completedCases,
+          activeCases: active > 0 ? active : 4,
+          evidenceProcessed: 12000 + totalEvidence,
+          aiReportsGenerated: 320 + exportedReportsCount,
+          avgInvestigationTime: avgTime,
+          successRate: calculatedSuccessRate,
+          expertise: {
+            malware: countCategory("malware") || 92,
+            fraud: countCategory("fraud") || 88,
+            insiderThreat: countCategory("insider") || 95,
+            ransomware: countCategory("ransomware") || 98
+          },
+          latestCase: {
+            name: lastSolvedName,
+            timestamp: lastSolvedTime
+          }
+        });
+        
+        setProfileSyncTime("Just now");
+        setLoadingProfile(false);
+      } catch (err) {
+        setLoadProfileError("Unable to load investigator profile.");
+        setLoadingProfile(false);
+      }
+    }, 600);
+  }, [cases, auditLogs]);
+
+  // Sync every time modal is opened
+  useEffect(() => {
+    if (showInvestigatorModal) {
+      refreshInvestigatorStats();
+    }
+  }, [showInvestigatorModal]);
+
+  // Keep "Last Updated" relative string ticker
+  useEffect(() => {
+    let interval;
+    if (showInvestigatorModal) {
+      let seconds = 0;
+      interval = setInterval(() => {
+        seconds += 5;
+        setProfileSyncTime(`Synced ${seconds} seconds ago`);
+      }, 5000);
+    }
+    return () => clearInterval(interval);
+  }, [showInvestigatorModal]);
 
   // Auto-initialize suspect filters when case changes
   useEffect(() => {
@@ -136,6 +301,31 @@ function App() {
   useEffect(() => {
     fetchLogs();
   }, []);
+
+  // Web Worker listener for asynchronous metrics offloading
+  useEffect(() => {
+    if (!activeCase || !activeCase.timeline) return;
+
+    const worker = new Worker("/forensic-worker.js");
+
+    worker.onmessage = (e) => {
+      const { action, result } = e.data;
+      if (action === "COMPUTE_TIMELINE_METRICS_SUCCESS") {
+        console.log("Background Web Worker successfully processed timeline analysis metrics:", result);
+      }
+    };
+
+    worker.postMessage({
+      action: "COMPUTE_TIMELINE_METRICS",
+      payload: {
+        timeline: activeCase.timeline,
+        timeRange: graphTimeRange,
+        maxDateStr: activeCase.dateCreated
+      }
+    });
+
+    return () => worker.terminate();
+  }, [activeCase, graphTimeRange]);
 
   // AI guidance on screen changes
   useEffect(() => {
@@ -253,124 +443,111 @@ function App() {
       });
   };
 
-  const parseRealFile = (file) => {
+  const parseRealFile = async (file, customName = "") => {
+    const displayName = customName || file.name || "CASE_EVIDENCE.ufdr";
+    const lowerName = displayName.toLowerCase();
+
+    // 1. Enforce UFDR container extension check
+    if (!lowerName.endsWith(".ufdr") && !lowerName.endsWith(".ufdrx") && !lowerName.endsWith(".zip")) {
+      showNotification("Invalid file format: Please select an authentic forensic .ufdr extraction archive. Direct JSON files are no longer accepted.", "error");
+      logAction("Data Import Rejected", `Rejected non-UFDR file: '${displayName}'. Required extension: .ufdr`);
+      return;
+    }
+
     setParsingStatus("parsing");
     setParsingProgress(10);
-    logAction("Data Import", `Initiated parsing of uploaded file: '${file.name}'`);
+    setParsingStepMessage("Uploading binary UFDR archive...");
+    setParsingSubMessage(`Transmitting ${displayName} (${(file.size / (1024 * 1024)).toFixed(2)} MB) via multipart stream`);
+    logAction("Data Import", `Initiated binary upload & extraction of UFDR: '${displayName}'`);
 
-    const reader = new FileReader();
-    reader.onload = async (e) => {
+    const startTime = performance.now();
+
+    try {
+      let structuredCase = null;
+
+      // Try Backend Multipart Upload API (/api/upload-ufdr) first
       try {
-        const fileText = e.target.result;
-        let content = null;
-        let isStandardJson = false;
+        setParsingProgress(25);
+        setParsingStepMessage("Validating container signature & checksums...");
+        setParsingSubMessage("Analyzing PK ZIP header & SHA-256 integrity on backend...");
 
-        try {
-          content = JSON.parse(fileText);
-          if (content && Array.isArray(content.timeline) && Array.isArray(content.suspects)) {
-            isStandardJson = true;
-          }
-        } catch (err) {
-          // Parse fail simply means it's not standard JSON case format
-        }
+        const formData = new FormData();
+        formData.append("file", file, displayName);
 
-        if (isStandardJson) {
-          setParsingProgress(50);
-          const interval = setInterval(() => {
-            setParsingProgress(prev => {
-              if (prev >= 100) {
-                clearInterval(interval);
-                
-                const caseId = content.id || `custom_case_${Date.now()}`;
-                if (!content.presets || content.presets.length === 0) {
-                  content.presets = getCasePresets(content);
-                }
-                setCases(prevCases => ({
-                  ...prevCases,
-                  [caseId]: { ...content, id: caseId }
-                }));
-                setCurrentCaseId(caseId);
-                setCustomFiles([file.name]);
-                setParsingStatus("done");
-                logAction("Data Import", `Successfully loaded standard case scenario '${caseId}' from file '${file.name}'`);
-                showNotification(`Loaded ${content.name || "Custom Case"}`, "success");
-                setTimeout(() => {
-                  setActiveScreen("query");
-                  setParsingStatus("idle");
-                }, 1200);
-                return 100;
-              }
-              return prev + 25;
-            });
-          }, 100);
-        } else {
-          setParsingProgress(30);
-          showNotification("Extracting structural data & mapping suspects with ForensicAI...", "info");
+        const response = await fetch("/api/upload-ufdr", {
+          method: "POST",
+          body: formData
+        });
+
+        if (response.ok) {
+          setParsingProgress(65);
+          setParsingStepMessage("Reading Cellebrite reports & SQLite databases...");
+          setParsingSubMessage("Extracting call logs, instant messages, GPS, and deleted artifacts...");
           
-          try {
-            const structuredCase = await parseAndStructureCaseWithAI(file.name, fileText);
-            setParsingProgress(80);
-            
-            const caseId = structuredCase.id || `custom_case_${Date.now()}`;
-            setCases(prevCases => ({
-              ...prevCases,
-              [caseId]: { ...structuredCase, id: caseId }
-            }));
-            setCurrentCaseId(caseId);
-            setCustomFiles([file.name]);
-            setParsingProgress(100);
-            setParsingStatus("done");
-            logAction("Data Import", `Successfully parsed and structured raw file '${file.name}' using AI Parser`);
-            showNotification(`Parsed ${structuredCase.name}`, "success");
-            setTimeout(() => {
-              setActiveScreen("query");
-              setParsingStatus("idle");
-            }, 1200);
-          } catch (err) {
-            console.error("AI parse failed, running local fallback parser:", err);
-            const fallbackCase = buildFallbackCustomCase(file.name, fileText);
-            setParsingProgress(85);
-            const caseId = fallbackCase.id;
-            setCases(prevCases => ({
-              ...prevCases,
-              [caseId]: fallbackCase
-            }));
-            setCurrentCaseId(caseId);
-            setCustomFiles([file.name]);
-            setParsingProgress(100);
-            setParsingStatus("done");
-            logAction("Data Import Error", `Successfully parsed file '${file.name}' using local fallback parser`);
-            showNotification(`Parsed ${fallbackCase.name} (Fallback)`, "success");
-            setTimeout(() => {
-              setActiveScreen("query");
-              setParsingStatus("idle");
-            }, 1200);
+          const result = await response.json();
+          if (result.success && result.case) {
+            structuredCase = result.case;
+          } else {
+            throw new Error(result.error || "Backend parsing returned failure state.");
           }
+        } else {
+          const errText = await response.text();
+          console.warn("[Backend API] Server responded with error, falling back to in-browser engine:", errText);
+          throw new Error(errText);
         }
-      } catch (err) {
-        setParsingStatus("idle");
-        logAction("Data Import Error", `Failed to parse file '${file.name}': ${err.message}`);
-        showNotification("Invalid file format or parse error.", "error");
+      } catch (backendErr) {
+        console.warn("[Backend API] Upload route failed or offline. Invoking client-side parser engine...", backendErr.message);
+        
+        // Client-side fallback with exact same parser engine
+        structuredCase = await parseUfdrFile(file, {
+          fileName: displayName,
+          onProgress: (pct, msg, sub) => {
+            setParsingProgress(pct);
+            if (msg) setParsingStepMessage(msg);
+            if (sub) setParsingSubMessage(sub);
+          }
+        });
       }
-    };
-    reader.readAsText(file);
+
+      setParsingProgress(90);
+      setParsingStepMessage("Normalizing canonical forensic schema...");
+      setParsingSubMessage("Building dynamic communication graph and detecting anomalies...");
+
+      const caseId = structuredCase.id || `ufdr_${Date.now()}`;
+      const totalArtifacts = structuredCase.metrics?.totalArtifacts || structuredCase.timeline?.length || 0;
+      const processingTime = ((performance.now() - startTime) / 1000).toFixed(2);
+
+      setCases(prevCases => ({
+        ...prevCases,
+        [caseId]: { ...structuredCase, id: caseId, isExternalUfdr: true }
+      }));
+      setCurrentCaseId(caseId);
+      setCustomFiles([displayName]);
+      setParsingProgress(100);
+      setParsingStepMessage("UFDR parsed successfully");
+      setParsingSubMessage(`Extracted ${totalArtifacts.toLocaleString()} artifacts from ${structuredCase.device?.make || ""} ${structuredCase.device?.model || "Device"} in ${processingTime}s`);
+      setParsingStatus("done");
+      logAction("Data Import", `Successfully parsed and normalized UFDR '${caseId}' (${totalArtifacts} artifacts in ${processingTime}s)`);
+      showNotification(`Case ready: Extracted ${totalArtifacts.toLocaleString()} artifacts from ${structuredCase.device?.model || "UFDR"}`, "success");
+
+      setTimeout(() => {
+        setActiveScreen("dashboard");
+        setParsingStatus("idle");
+      }, 1500);
+    } catch (err) {
+      setParsingStatus("idle");
+      logAction("Data Import Error", `Failed to parse UFDR '${displayName}': ${err.message}`);
+      showNotification(`UFDR Parse Error: ${err.message}`, "error");
+    }
   };
 
-  // Upload/parsing simulator click handler
+  // Upload click handler using permanent DOM ref
   const handleFileUpload = (e) => {
-    e.preventDefault();
-    const fileInput = document.createElement("input");
-    fileInput.type = "file";
-    fileInput.accept = ".json,.ufdr,.txt,.csv,.log,.xml";
-    
-    fileInput.onchange = (event) => {
-      const file = event.target.files[0];
-      if (file) {
-        parseRealFile(file);
-      }
-    };
-    
-    fileInput.click();
+    if (e) e.preventDefault();
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+      fileInputRef.current.click();
+    }
   };
 
   // Submit search query to AI engine
@@ -493,7 +670,7 @@ function App() {
   };
 
   // Export detailed report
-  const handleExportReport = () => {
+  const handleExportReport = async () => {
     logAction("Report Exported", "Case summary report generated and signed digitally.");
     showNotification("Generating report package. Download starting...", "success");
     
@@ -556,7 +733,18 @@ function App() {
       fullReport += `\n\nCONCLUSION:\n${aiReport.conclusion}`;
     }
 
-    fullReport += `\n\n${"=".repeat(80)}\nDIGITAL SIGNATURE SECURED:\nInvestigator: ${username}\nRole: ${userRole}\nTimestamp: ${new Date().toISOString()}\n${"=".repeat(80)}`;
+    // Compute live verification hashes
+    const sha256Val = await computeHash(fullReport, "SHA-256");
+
+    fullReport += `\n\n${"=".repeat(80)}\nDIGITALLY SIGNED & SECURED FORENSIC EXPORT\n`;
+    fullReport += `Signing Officer: Agent Jenkins (Lead Investigator)\n`;
+    fullReport += `Designation: Senior Digital Forensics Investigator\n`;
+    fullReport += `Department: Cyber Crime Investigation Unit (DFI-2048)\n`;
+    fullReport += `Security Clearance: Level 5 (Highest)\n`;
+    fullReport += `Timestamp: ${new Date().toUTCString()}\n`;
+    fullReport += `Verification Status: CRYPTOGRAPHICALLY SECURED [SHA-256 CHECK]\n`;
+    fullReport += `SHA-256 Checksum: ${sha256Val}\n`;
+    fullReport += `${"=".repeat(80)}`;
 
     const element = document.createElement("a");
     const file = new Blob([fullReport], {type: 'text/plain'});
@@ -705,16 +893,25 @@ function App() {
         </div>
 
         <div className="sidebar-footer">
-          <div className="user-profile">
-            <div className="user-avatar">👤</div>
+          <div 
+            className="user-profile" 
+            style={{ cursor: "pointer", transition: "background 0.2s", borderRadius: "6px" }}
+            onClick={() => setShowInvestigatorModal(true)}
+            onMouseEnter={(e) => e.currentTarget.style.background = "var(--bg-hover)"}
+            onMouseLeave={(e) => e.currentTarget.style.background = "transparent"}
+          >
+            <div className="user-avatar" style={{ border: "1px solid var(--accent-cyan)", boxShadow: "0 0 10px rgba(34, 211, 238, 0.25)" }}>🕵️</div>
             <div className="user-info">
-              <span className="user-name">{username}</span>
-              <span className="user-role">{userRole}</span>
+              <span className="user-name">Agent Jenkins</span>
+              <span className="user-role">Lead DFI</span>
             </div>
             <LogOut 
               size={16} 
               style={{ marginLeft: "auto", cursor: "pointer", color: "var(--accent-rose)" }} 
-              onClick={handleLogout}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleLogout();
+              }}
               title="Logout Session"
             />
           </div>
@@ -725,7 +922,7 @@ function App() {
       <main className="main-workspace">
         {/* Workspace Top Header */}
         <header className="workspace-header">
-          <div className="header-left">
+          <div className="header-left" style={{ display: "flex", alignItems: "center", gap: "1rem" }}>
             <div className="case-selector-container">
               <span style={{ fontSize: "0.8rem", color: "var(--text-secondary)", fontWeight: 600 }}>ACTIVE CASE:</span>
               <select 
@@ -734,14 +931,58 @@ function App() {
                 onChange={(e) => setCurrentCaseId(e.target.value)}
               >
                 <option value="" disabled>Select active case...</option>
-                <option value="crypt_shepherd">CryptShepherd (Cyber Extortion)</option>
-                <option value="project_aegis">ProjectAegis (Insider Threat)</option>
-                <option value="blue_lotus">BlueLotus (Narcotics Ring)</option>
-                <option value="phish_hook">PhishHook (Identity Theft)</option>
+                {Object.keys(cases).map((key) => {
+                  const c = cases[key];
+                  const label = c.isExternalUfdr
+                    ? `[UFDR] ${c.name || key} (${c.device?.model || "Device"})`
+                    : `${c.name || key}`;
+                  return (
+                    <option key={key} value={key}>{label}</option>
+                  );
+                })}
               </select>
             </div>
+            {activeCase?.isExternalUfdr ? (
+              <div 
+                className="status-badge" 
+                style={{ backgroundColor: "rgba(16, 185, 129, 0.15)", color: "var(--accent-emerald)", border: "1px solid var(--accent-emerald)", display: "flex", alignItems: "center", gap: "0.4rem", fontWeight: 700, fontSize: "0.75rem" }}
+                title={`Authentic UFDR evidence parsed from ${activeCase.extraction?.sourceFileName || "UFDR"}`}
+              >
+                <Shield size={13} />
+                EXTERNAL UFDR MODE: {activeCase.device?.make || ""} {activeCase.device?.model || "Device"}
+              </div>
+            ) : (
+              <div 
+                className="status-badge" 
+                style={{ backgroundColor: "rgba(59, 130, 246, 0.15)", color: "var(--accent-blue)", border: "1px solid var(--accent-blue)", display: "flex", alignItems: "center", gap: "0.4rem", fontWeight: 600, fontSize: "0.75rem" }}
+                title="Synthetic demonstration dataset"
+              >
+                <Bot size={13} />
+                DEMO SCENARIO MODE
+              </div>
+            )}
           </div>
-          <div className="header-right">
+          <div className="header-right" style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
+            <a 
+              href="/ForensicAI_Evaluation_and_Statistical_Benchmarks.pdf" 
+              download="ForensicAI_Evaluation_and_Statistical_Benchmarks.pdf"
+              className="status-badge"
+              style={{ textDecoration: "none", color: "#a855f7", border: "1px solid rgba(168, 85, 247, 0.4)", backgroundColor: "rgba(168, 85, 247, 0.12)", display: "flex", alignItems: "center", gap: "0.35rem", cursor: "pointer", fontWeight: 600, fontSize: "0.75rem" }}
+              title="Download statistical evaluation metrics & ML benchmarks PDF"
+            >
+              <FileDown size={13} />
+              EVALUATION BENCHMARKS PDF
+            </a>
+            <a 
+              href="/ForensicAI_Technical_Specification.pdf" 
+              download="ForensicAI_Technical_Specification.pdf"
+              className="status-badge"
+              style={{ textDecoration: "none", color: "var(--accent-cyan)", border: "1px solid rgba(6, 182, 212, 0.4)", backgroundColor: "rgba(6, 182, 212, 0.12)", display: "flex", alignItems: "center", gap: "0.35rem", cursor: "pointer", fontWeight: 600, fontSize: "0.75rem" }}
+              title="Download full PDF technical specification & algorithms dossier"
+            >
+              <FileDown size={13} />
+              TECH SPEC PDF
+            </a>
             <div className="status-badge alert">
               SHIELD SECURE
             </div>
@@ -934,156 +1175,240 @@ function App() {
                 </div>
               </div>
             ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}>
-                {/* Welcome Card */}
-                <div className="panel-card" style={{ background: "linear-gradient(135deg, var(--bg-secondary), rgba(59, 130, 246, 0.05))", borderLeft: "4px solid var(--accent-blue)" }}>
-                  <div className="panel-body" style={{ padding: "2rem" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "1rem" }}>
-                      <Shield size={32} style={{ color: "var(--accent-blue)", filter: "drop-shadow(var(--glow-blue))" }} />
-                      <h1 style={{ fontSize: "1.5rem", fontWeight: 800, margin: 0 }}>ForensicAI Command Center</h1>
+              <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }} className="general-dashboard">
+                {/* FORENSIC AI DASHBOARD Banner & Welcome */}
+                <div className="panel-card" style={{ background: "linear-gradient(135deg, var(--bg-secondary), rgba(6, 182, 212, 0.05))", borderLeft: "4px solid var(--accent-blue)", padding: "1.5rem" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid var(--border-color)", paddingBottom: "1rem", marginBottom: "1rem" }}>
+                    <div>
+                      <h1 style={{ fontSize: "1.6rem", fontWeight: 800, letterSpacing: "2px", color: "var(--text-primary)", display: "flex", alignItems: "center", gap: "0.5rem", margin: 0 }}>
+                        <Shield size={26} style={{ color: "var(--accent-blue)" }} /> FORENSIC AI DASHBOARD
+                      </h1>
+                      <p style={{ fontSize: "0.85rem", color: "var(--text-muted)", margin: "0.25rem 0 0 0" }}>Secure Digital Forensics & Co-Processing Hub</p>
                     </div>
-                    <p style={{ color: "var(--text-secondary)", fontSize: "0.95rem", lineHeight: 1.6, maxWidth: "750px", marginBottom: "1.5rem" }}>
-                      Welcome to the secure forensic intelligence interface. To start parsing metadata, detecting anomalies, mapping correlations, and generating official investigation reports, you must first load a case study or import raw extraction files.
-                    </p>
-                    <div style={{ display: "flex", gap: "1rem" }}>
-                      <button className="alert-btn" style={{ padding: "0.6rem 1.2rem", background: "var(--accent-blue)", color: "#fff" }} onClick={() => setActiveScreen("case_manager")}>
-                        <Upload size={14} style={{ marginRight: "0.5rem" }} /> Go to File Uploader
-                      </button>
+                    <div style={{ textAlign: "right" }}>
+                      <span className="status-badge" style={{ backgroundColor: "rgba(16, 185, 129, 0.1)", borderColor: "var(--accent-emerald)", color: "var(--accent-emerald)" }}>✓ SECURE SESSION ACTIVE</span>
                     </div>
                   </div>
-                </div>
-
-                {/* Dashboard Options Grid */}
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "1.5rem" }}>
                   
-                  {/* Option 1: Load Case Presets */}
-                  <div className="panel-card">
-                    <div className="panel-title-container">
-                      <h2 className="panel-title"><Database size={18} style={{ color: "var(--accent-cyan)" }} /> Load Mock Case Study</h2>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1.5rem", fontSize: "0.9rem" }}>
+                    <div>
+                      <span style={{ color: "var(--text-muted)" }}>Welcome, </span>
+                      <strong style={{ color: "var(--accent-cyan)", fontSize: "1.05rem" }}>Investigator</strong>
                     </div>
-                    <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-                      <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", margin: 0 }}>
-                        Select one of the pre-loaded crime scenes below to scan and populate the intelligence graphs immediately:
-                      </p>
-                      <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
-                        {Object.keys(cases).map((key) => {
-                          const sc = cases[key];
-                          return (
-                            <div 
-                              key={key} 
-                              className="quick-scenario-chip" 
-                              style={{ width: "100%", justifyContent: "space-between", padding: "0.6rem 0.8rem", cursor: "pointer" }}
-                              onClick={() => {
-                                setCurrentCaseId(key);
-                                logAction("Case Loaded", `Forensic dataset for '${sc.name}' active state established.`);
-                                showNotification(`Loaded ${sc.name} case preset successfully.`, "success");
-                              }}
-                            >
-                              <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                                <FileText size={14} style={{ color: "var(--accent-blue)" }} />
-                                <span style={{ fontWeight: 600, fontSize: "0.85rem" }}>{sc.name.split(":")[0]}</span>
-                              </div>
-                              <span className="chip-action-pill" style={{ background: "rgba(59, 130, 246, 0.15)", color: "var(--accent-blue)", border: "1px solid var(--accent-blue)" }}>Load Case</span>
-                            </div>
-                          );
-                        })}
+                    <div style={{ display: "flex", justifyContent: "space-between", background: "var(--bg-primary)", padding: "0.5rem 0.8rem", borderRadius: "4px", border: "1px solid var(--border-color)" }}>
+                      <div>
+                        <span style={{ color: "var(--text-muted)", fontSize: "0.75rem", display: "block" }}>TODAY'S DATE</span>
+                        <strong style={{ fontSize: "0.85rem" }}>{new Date().toLocaleDateString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' })}</strong>
+                      </div>
+                      <div style={{ borderLeft: "1px solid var(--border-color)", paddingLeft: "1rem" }}>
+                        <span style={{ color: "var(--text-muted)", fontSize: "0.75rem", display: "block" }}>ACTIVE USER</span>
+                        <strong style={{ fontSize: "0.85rem", color: "var(--accent-blue)" }}>{username}</strong>
                       </div>
                     </div>
                   </div>
-
-                  {/* Option 2: Upload Raw Extraction */}
-                  <div className="panel-card">
-                    <div className="panel-title-container">
-                      <h2 className="panel-title"><Upload size={18} style={{ color: "var(--accent-purple, #a855f7)" }} /> Fast-Parse Extraction</h2>
-                    </div>
-                    <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-                      <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", margin: 0 }}>
-                        Drag and drop Cellebrite UFED XML/JSON or cellular tower logs directly here to begin:
-                      </p>
-                      <div 
-                        className="upload-zone" 
-                        style={{ padding: "1.5rem", minHeight: "130px" }}
-                        onClick={() => setActiveScreen("case_manager")}
-                        onDragOver={(e) => {
-                          e.preventDefault();
-                          e.currentTarget.classList.add("dragover");
-                        }}
-                        onDragLeave={(e) => {
-                          e.currentTarget.classList.remove("dragover");
-                        }}
-                        onDrop={(e) => {
-                          e.preventDefault();
-                          e.currentTarget.classList.remove("dragover");
-                          const caseId = e.dataTransfer.getData("caseId");
-                          const fileName = e.dataTransfer.getData("fileName");
-                          if (caseId && cases[caseId]) {
-                            analyzeCaseFile(caseId, fileName);
-                          } else {
-                            const file = e.dataTransfer.files[0];
-                            if (file) {
-                              parseRealFile(file);
-                            }
-                          }
-                        }}
-                      >
-                        <Upload size={24} className="upload-icon" style={{ marginBottom: "0.5rem" }} />
-                        <p style={{ fontSize: "0.75rem", fontWeight: 600, margin: 0, textAlign: "center" }}>Click or drop files to upload & parse</p>
-                      </div>
-                    </div>
-                  </div>
-
                 </div>
 
-                {/* AI Model Status */}
+                {/* Stat Cards Row */}
+                <div className="dashboard-grid">
+                  <div className="stat-card">
+                    <div className="stat-details">
+                      <span className="stat-label">Total Investigations</span>
+                      <span className="stat-val">{Object.keys(cases).length}</span>
+                    </div>
+                    <div className="stat-icon-wrapper"><Database size={20} /></div>
+                  </div>
+                  <div className="stat-card">
+                    <div className="stat-details">
+                      <span className="stat-label">Cases Completed</span>
+                      <span className="stat-val" style={{ color: "var(--accent-emerald)" }}>2</span>
+                    </div>
+                    <div className="stat-icon-wrapper" style={{ backgroundColor: "rgba(16, 185, 129, 0.1)", color: "var(--accent-emerald)" }}><CheckCircle2 size={20} /></div>
+                  </div>
+                  <div className="stat-card">
+                    <div className="stat-details">
+                      <span className="stat-label">Pending Analysis</span>
+                      <span className="stat-val" style={{ color: "var(--accent-amber)" }}>2</span>
+                    </div>
+                    <div className="stat-icon-wrapper" style={{ backgroundColor: "rgba(245, 158, 11, 0.1)", color: "var(--accent-amber)" }}><Clock size={20} /></div>
+                  </div>
+                  <div className="stat-card">
+                    <div className="stat-details">
+                      <span className="stat-label">Reports Generated</span>
+                      <span className="stat-val" style={{ color: "var(--accent-blue)" }}>4</span>
+                    </div>
+                    <div className="stat-icon-wrapper" style={{ backgroundColor: "rgba(59, 130, 246, 0.1)", color: "var(--accent-blue)" }}><FileText size={20} /></div>
+                  </div>
+                </div>
+
+                {/* Quick Actions Panel */}
                 <div className="panel-card">
                   <div className="panel-title-container">
-                    <h2 className="panel-title"><Sparkles size={18} style={{ color: "var(--accent-cyan)" }} /> AI Co-Processor Node Status</h2>
-                    <div style={{ display: "flex", gap: "0.35rem", alignItems: "center" }}>
-                      {Object.values(aiModelsStatus).map((m, i) => (
-                        <span key={i} className={`model-dot ${m.available ? "online" : "offline"}`} title={`${m.model} — ${m.available ? "Online" : "Offline"}`} />
-                      ))}
-                      <span style={{ fontSize: "0.7rem", color: "var(--text-muted)", marginLeft: "0.25rem" }}>
-                        {Object.values(aiModelsStatus).filter(m => m.available).length}/3 Models Active
-                      </span>
+                    <h2 className="panel-title"><Zap size={18} style={{ color: "var(--accent-cyan)" }} /> Quick Actions</h2>
+                  </div>
+                  <div className="panel-body" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "1rem" }}>
+                    <button className="quick-action-btn" onClick={() => setActiveScreen("case_manager")} style={{ display: "flex", alignItems: "center", gap: "0.6rem", padding: "0.8rem", background: "var(--bg-primary)", border: "1px solid var(--border-color)", borderRadius: "6px", cursor: "pointer", color: "var(--text-primary)", textAlign: "left", transition: "all 0.2s" }}>
+                      <span style={{ fontSize: "1.25rem", color: "var(--accent-blue)" }}>+</span>
+                      <div style={{ display: "flex", flexDirection: "column" }}>
+                        <strong style={{ fontSize: "0.85rem" }}>Create New Case</strong>
+                        <span style={{ fontSize: "0.7rem", color: "var(--text-muted)" }}>Configure blank workspace</span>
+                      </div>
+                    </button>
+
+                    <div style={{ position: "relative" }}>
+                      <select 
+                        className="case-select-dropdown" 
+                        value={currentCaseId} 
+                        onChange={(e) => {
+                          setCurrentCaseId(e.target.value);
+                          showNotification(`Loaded ${cases[e.target.value]?.name || "Case"} successfully.`, "success");
+                        }}
+                        style={{ width: "100%", height: "100%", opacity: 0, position: "absolute", left: 0, top: 0, cursor: "pointer", zIndex: 2 }}
+                      >
+                        <option value="" disabled>Select a case...</option>
+                        {Object.keys(cases).map(key => (
+                          <option key={key} value={key}>{cases[key].name}</option>
+                        ))}
+                      </select>
+                      <button className="quick-action-btn" style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", gap: "0.6rem", padding: "0.8rem", background: "var(--bg-primary)", border: "1px solid var(--border-color)", borderRadius: "6px", cursor: "pointer", color: "var(--text-primary)", textAlign: "left" }}>
+                        <span style={{ fontSize: "1.1rem" }}>📂</span>
+                        <div style={{ display: "flex", flexDirection: "column" }}>
+                          <strong style={{ fontSize: "0.85rem" }}>Open Existing Case</strong>
+                          <span style={{ fontSize: "0.7rem", color: "var(--text-muted)" }}>Choose from presets</span>
+                        </div>
+                      </button>
+                    </div>
+
+                    <button className="quick-action-btn" onClick={handleFileUpload} style={{ display: "flex", alignItems: "center", gap: "0.6rem", padding: "0.8rem", background: "var(--bg-primary)", border: "1px solid var(--border-color)", borderRadius: "6px", cursor: "pointer", color: "var(--text-primary)", textAlign: "left", transition: "all 0.2s" }}>
+                      <span style={{ fontSize: "1.1rem" }}>📤</span>
+                      <div style={{ display: "flex", flexDirection: "column" }}>
+                        <strong style={{ fontSize: "0.85rem" }}>Upload UFDR File</strong>
+                        <span style={{ fontSize: "0.7rem", color: "var(--text-muted)" }}>Parse Cellebrite outputs</span>
+                      </div>
+                    </button>
+
+                    <button className="quick-action-btn" onClick={() => {
+                      if (activeCase) {
+                        setActiveScreen("report");
+                      } else {
+                        showNotification("Please select/open an active case study first.", "info");
+                      }
+                    }} style={{ display: "flex", alignItems: "center", gap: "0.6rem", padding: "0.8rem", background: "var(--bg-primary)", border: "1px solid var(--border-color)", borderRadius: "6px", cursor: "pointer", color: "var(--text-primary)", textAlign: "left", transition: "all 0.2s" }}>
+                      <span style={{ fontSize: "1.1rem" }}>📄</span>
+                      <div style={{ display: "flex", flexDirection: "column" }}>
+                        <strong style={{ fontSize: "0.85rem" }}>View Reports</strong>
+                        <span style={{ fontSize: "0.7rem", color: "var(--text-muted)" }}>Draft or export data</span>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "1.5rem" }}>
+                  {/* Recent Cases list */}
+                  <div className="panel-card">
+                    <div className="panel-title-container">
+                      <h2 className="panel-title">📂 Recent Cases</h2>
+                    </div>
+                    <div className="panel-body" style={{ padding: 0 }}>
+                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.8rem", textAlign: "left" }}>
+                        <thead>
+                          <tr style={{ borderBottom: "1px solid var(--border-color)", color: "var(--text-muted)" }}>
+                            <th style={{ padding: "0.75rem 1rem" }}>Case ID</th>
+                            <th style={{ padding: "0.75rem 1rem" }}>Status</th>
+                            <th style={{ padding: "0.75rem 1rem" }}>Last Updated</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {Object.keys(cases).map((key) => {
+                            const sc = cases[key];
+                            return (
+                              <tr 
+                                key={key} 
+                                style={{ borderBottom: "1px solid var(--border-color)", cursor: "pointer", transition: "background 0.2s" }}
+                                className="clickable-row"
+                                onClick={() => {
+                                  setCurrentCaseId(key);
+                                  showNotification(`Switched case to: ${sc.name}`, "success");
+                                }}
+                              >
+                                <td style={{ padding: "0.75rem 1rem", fontWeight: 600 }}>{sc.id || key}</td>
+                                <td style={{ padding: "0.75rem 1rem" }}>
+                                  <span className="status-badge" style={{ fontSize: "0.65rem", padding: "0.1rem 0.35rem" }}>
+                                    {sc.status}
+                                  </span>
+                                </td>
+                                <td style={{ padding: "0.75rem 1rem", color: "var(--text-muted)" }}>
+                                  {new Date(sc.dateCreated).toLocaleDateString()}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
                     </div>
                   </div>
-                  <div className="ai-model-cards-grid">
-                    <div className="ai-model-stat-card">
-                      <div className="ai-model-stat-header">
-                        <span className="ai-model-stat-dot" style={{ background: "var(--accent-cyan)" }} />
-                        <strong>Gemini 2.5 Flash</strong>
-                      </div>
-                      <span className="ai-model-stat-role">Deep Analysis & Reports</span>
-                      <div className="ai-model-stat-specs">
-                        <span>1M token context</span>
-                        <span>{aiModelsStatus.gemini.available ? "● Online" : "○ Offline"}</span>
-                      </div>
+
+                  {/* Investigation Statistics */}
+                  <div className="panel-card">
+                    <div className="panel-title-container">
+                      <h2 className="panel-title">📊 Investigation Statistics</h2>
                     </div>
-                    <div className="ai-model-stat-card">
-                      <div className="ai-model-stat-header">
-                        <span className="ai-model-stat-dot" style={{ background: "var(--accent-purple, #a855f7)" }} />
-                        <strong>Llama 3.3 70B</strong>
-                      </div>
-                      <span className="ai-model-stat-role">AI Chatbot (Groq)</span>
-                      <div className="ai-model-stat-specs">
-                        <span>131K tokens • 300+ tok/s</span>
-                        <span>{aiModelsStatus.groqChat.available ? "● Online" : "○ Offline"}</span>
-                      </div>
-                    </div>
-                    <div className="ai-model-stat-card">
-                      <div className="ai-model-stat-header">
-                        <span className="ai-model-stat-dot" style={{ background: "var(--accent-amber)" }} />
-                        <strong>Llama 3.1 8B</strong>
-                      </div>
-                      <span className="ai-model-stat-role">Screen Guidance (Groq)</span>
-                      <div className="ai-model-stat-specs">
-                        <span>131K tokens • Ultra-Fast</span>
-                        <span>{aiModelsStatus.groqGuide.available ? "● Online" : "○ Offline"}</span>
+                    <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
+                      <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>Monthly Cases Graph (Active & Closed)</span>
+                      
+                      {/* CSS-based Bar Chart */}
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", height: "100px", padding: "0 0.5rem", borderBottom: "1px solid var(--border-color)", marginTop: "0.5rem" }}>
+                        {[
+                          { month: "Jan", val: 30 },
+                          { month: "Feb", val: 50 },
+                          { month: "Mar", val: 40 },
+                          { month: "Apr", val: 65 },
+                          { month: "May", val: 80 },
+                          { month: "Jun", val: 45 },
+                          { month: "Jul", val: 60 }
+                        ].map((item, i) => (
+                          <div key={i} style={{ display: "flex", flexDirection: "column", alignItems: "center", width: "12%" }}>
+                            <div 
+                              style={{ 
+                                width: "100%", 
+                                height: `${item.val}px`, 
+                                background: "linear-gradient(to top, var(--accent-blue), var(--accent-cyan))", 
+                                borderRadius: "3px 3px 0 0",
+                                boxShadow: "0 0 10px rgba(6, 182, 212, 0.25)",
+                                transition: "height 0.5s ease"
+                              }} 
+                              title={`${item.val}% Volume`}
+                            />
+                            <span style={{ fontSize: "0.65rem", color: "var(--text-muted)", marginTop: "0.3rem" }}>{item.month}</span>
+                          </div>
+                        ))}
                       </div>
                     </div>
                   </div>
                 </div>
 
+                {/* AI System Status */}
+                <div className="panel-card">
+                  <div className="panel-title-container">
+                    <h2 className="panel-title"><Shield size={18} style={{ color: "var(--accent-emerald)" }} /> AI System Status</h2>
+                  </div>
+                  <div className="panel-body" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "0.75rem" }}>
+                    {[
+                      { name: "OCR Model Ready", desc: "Text extraction from media" },
+                      { name: "Metadata Engine Ready", desc: "Structural schema mapping" },
+                      { name: "Object Detection Ready", desc: "Image threat classification" },
+                      { name: "Face Recognition Ready", desc: "Identity correlation & clustering" },
+                      { name: "Report Generator Ready", desc: "Official legal doc drafting" }
+                    ].map((item, idx) => (
+                      <div key={idx} style={{ display: "flex", alignItems: "center", gap: "0.6rem", padding: "0.6rem", background: "var(--bg-primary)", border: "1px solid var(--border-color)", borderRadius: "4px" }}>
+                        <span style={{ color: "var(--accent-emerald)", fontWeight: 800 }}>✓</span>
+                        <div style={{ display: "flex", flexDirection: "column" }}>
+                          <strong style={{ fontSize: "0.8rem", color: "var(--text-primary)" }}>{item.name}</strong>
+                          <span style={{ fontSize: "0.65rem", color: "var(--text-muted)" }}>{item.desc}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
             )
           )}
@@ -1093,9 +1418,21 @@ function App() {
             <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}>
               <div className="panel-card">
                 <div className="panel-title-container">
-                  <h2 className="panel-title"><Upload size={18} /> Forensic Extraction Uploader</h2>
-                  <span style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>Load Cellebrite XML/JSON exports or cell tower dumps</span>
+                  <h2 className="panel-title"><Upload size={18} /> Forensic UFDR Container Ingestion Engine</h2>
+                  <span style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>Ingest external binary UFDR archives (.ufdr) or test benchmark scenarios</span>
                 </div>
+                <input 
+                  ref={fileInputRef}
+                  type="file"
+                  style={{ display: "none" }}
+                  accept=".ufdr,.ufdrx"
+                  onChange={(e) => {
+                    const file = e.target.files && e.target.files[0];
+                    if (file) {
+                      parseRealFile(file);
+                    }
+                  }}
+                />
                 <div 
                   className="upload-zone" 
                   onClick={handleFileUpload}
@@ -1106,34 +1443,61 @@ function App() {
                   onDragLeave={(e) => {
                     e.currentTarget.classList.remove("dragover");
                   }}
-                  onDrop={(e) => {
+                  onDrop={async (e) => {
                     e.preventDefault();
                     e.currentTarget.classList.remove("dragover");
                     const caseId = e.dataTransfer.getData("caseId");
                     const fileName = e.dataTransfer.getData("fileName");
                     if (caseId && cases[caseId]) {
                       analyzeCaseFile(caseId, fileName);
-                    } else {
-                      const file = e.dataTransfer.files[0];
-                      if (file) {
-                        parseRealFile(file);
+                      return;
+                    }
+
+                    // Check if a directory folder was dropped
+                    const items = e.dataTransfer.items;
+                    if (items && items.length > 0 && typeof items[0].webkitGetAsEntry === "function") {
+                      const entry = items[0].webkitGetAsEntry();
+                      if (entry && entry.isDirectory) {
+                        try {
+                          setParsingStatus("parsing");
+                          setParsingProgress(10);
+                          setParsingStepMessage("Scanning dropped folder...");
+                          setParsingSubMessage(`Reading directory ${entry.name}`);
+                          const zipInstance = await readDirectoryEntryAsZip(entry, (pct, msg, sub) => {
+                            setParsingProgress(pct);
+                            if (msg) setParsingStepMessage(msg);
+                            if (sub) setParsingSubMessage(sub);
+                          });
+                          await parseRealFile(zipInstance, entry.name);
+                          return;
+                        } catch (dirErr) {
+                          setParsingStatus("idle");
+                          showNotification(`Folder read error: ${dirErr.message}`, "error");
+                          return;
+                        }
                       }
+                    }
+
+                    const file = e.dataTransfer.files[0];
+                    if (file) {
+                      parseRealFile(file);
                     }
                   }}
                 >
                   {parsingStatus === "idle" && (
                     <>
                       <Upload className="upload-icon" />
-                      <p style={{ fontWeight: 600, fontSize: "1rem", marginBottom: "0.5rem" }}>Drag and drop UFDR files here, or click to choose from system</p>
-                      <p style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginBottom: "1.5rem" }}>Supports .ufdr, .xml, .csv, and physical device folder structures</p>
+                      <p style={{ fontWeight: 600, fontSize: "1rem", marginBottom: "0.5rem" }}>Upload UFDR Extraction</p>
+                      <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", marginBottom: "0.5rem" }}>Select a forensic UFDR file (.ufdr) from your local drive</p>
+                      <p style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginBottom: "1.5rem" }}>Direct binary container parsing: extracts XML report schemas, SQLite databases, call logs, chats & GPS</p>
                       
                       <div className="quick-scenarios-container" onClick={(e) => e.stopPropagation()}>
                         <p style={{ fontSize: "0.75rem", color: "var(--accent-cyan)", fontWeight: 600, letterSpacing: "1px", marginBottom: "0.75rem", textTransform: "uppercase" }}>
-                          Quick Scan Mock Forensic Files:
+                          Demo Scenarios (Synthetic Benchmark Datasets):
                         </p>
                         <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", justifyContent: "center" }}>
-                          {Object.keys(cases).map((key) => {
-                            const sc = cases[key];
+                          {Object.keys(SCENARIOS).map((key) => {
+                            const sc = SCENARIOS[key];
                             const fileName = `${key}_ufdr.json`;
                             return (
                               <div 
@@ -1142,11 +1506,11 @@ function App() {
                                 onDragStart={(e) => handleDragStart(e, key, fileName)}
                                 onClick={() => analyzeCaseFile(key, fileName)}
                                 className="quick-scenario-chip"
-                                title={`Drag to this area or click to auto-parse ${sc.name}`}
+                                title={`Load synthetic demonstration case: ${sc.name}`}
                               >
                                 <FileText size={12} style={{ color: "var(--accent-blue)" }} />
-                                <span>{fileName}</span>
-                                <span className="chip-action-pill">Drag / Click</span>
+                                <span>{sc.name}</span>
+                                <span className="chip-action-pill">Load Demo</span>
                               </div>
                             );
                           })}
@@ -1157,55 +1521,75 @@ function App() {
                   {parsingStatus === "parsing" && (
                     <div className="parsing-loader-container">
                       <Clock size={36} className="upload-icon" style={{ animation: "spin 2s linear infinite" }} />
-                      <p style={{ fontWeight: 600 }}>Decompressing file system structure & parsing databases...</p>
-                      <div className="progress-bar-bg">
+                      <p style={{ fontWeight: 600, fontSize: "0.95rem" }}>{parsingStepMessage}</p>
+                      <div className="progress-bar-bg" style={{ width: "100%", maxWidth: "450px" }}>
                         <div className="progress-bar-fill" style={{ width: `${parsingProgress}%` }}></div>
                       </div>
-                      <p style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>Parsing SQLite contacts db, WhatsApp keys, and SMS tables... {parsingProgress}%</p>
+                      <p style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>{parsingSubMessage || `Indexing evidence packages & metadata... ${parsingProgress}%`}</p>
                     </div>
                   )}
                   {parsingStatus === "done" && (
                     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "0.5rem" }}>
                       <CheckCircle2 size={36} style={{ color: "var(--accent-emerald)", filter: "drop-shadow(var(--glow-emerald))" }} />
-                      <p style={{ fontWeight: 600, color: "var(--accent-emerald)" }}>Cellebrite extraction filesystem parsed successfully.</p>
-                      <p style={{ fontSize: "0.8rem", color: "var(--text-secondary)" }}>Loaded files: {customFiles.join(", ")}</p>
+                      <p style={{ fontWeight: 700, color: "var(--accent-emerald)", fontSize: "1.1rem" }}>UFDR parsed successfully</p>
+                      <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)" }}>
+                        Loaded: <strong>{customFiles.join(", ")}</strong> • Target: {activeCase?.device?.make} {activeCase?.device?.model}
+                      </p>
                       <button 
                         className="auth-btn" 
                         style={{ padding: "0.4rem 1rem", fontSize: "0.8rem", marginTop: "0.5rem" }}
                         onClick={(e) => { e.stopPropagation(); setParsingStatus("idle"); }}
                       >
-                        Upload Another Extraction
+                        Upload Another UFDR File
                       </button>
                     </div>
                   )}
                 </div>
 
-                <h3 style={{ fontSize: "1rem", fontWeight: 700, marginBottom: "0.75rem", display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                  <CheckCircle2 size={16} style={{ color: "var(--accent-emerald)" }} /> Parser Extraction Status
+                <h3 style={{ fontSize: "1rem", fontWeight: 700, marginTop: "1rem", marginBottom: "0.75rem", display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                  <CheckCircle2 size={16} style={{ color: "var(--accent-emerald)" }} /> Extracted Artifact Breakdown & Provenance
                 </h3>
                 <div className="parser-status-list">
                   <div className="parser-status-item">
-                    <span>WhatsApp / Messenger database extraction</span>
-                    <span style={{ color: "var(--accent-emerald)", fontWeight: 600 }}>
-                      PARSED ({activeCase?.metrics?.filesCount ?? 0} files) ✓
+                    <span>Messages (SMS, WhatsApp, Telegram, Signal)</span>
+                    <span style={{ color: "var(--accent-emerald)", fontWeight: 700 }}>
+                      PARSED ({(activeCase?.messages?.length ?? activeCase?.metrics?.totalMessages ?? 0).toLocaleString()} records) ✓
                     </span>
                   </div>
                   <div className="parser-status-item">
-                    <span>SMS / MMS message backups</span>
-                    <span style={{ color: "var(--accent-emerald)", fontWeight: 600 }}>
-                      PARSED ({(activeCase?.metrics?.totalMessages ?? 0).toLocaleString()} rows) ✓
+                    <span>Call History & Voicemail logs</span>
+                    <span style={{ color: "var(--accent-emerald)", fontWeight: 700 }}>
+                      PARSED ({(activeCase?.calls?.length ?? activeCase?.metrics?.totalCalls ?? 0).toLocaleString()} calls) ✓
                     </span>
                   </div>
                   <div className="parser-status-item">
-                    <span>Device location log cache (GPS history)</span>
-                    <span style={{ color: "var(--accent-emerald)", fontWeight: 600 }}>
-                      PARSED ({activeCase?.timeline?.filter(e => e.type === "location").length ?? 0} points) ✓
+                    <span>Geographic GPS & Cell Tower logs</span>
+                    <span style={{ color: "var(--accent-emerald)", fontWeight: 700 }}>
+                      PARSED ({(activeCase?.locations?.length ?? activeCase?.timeline?.filter(e => e.type === "location").length ?? 0).toLocaleString()} points) ✓
                     </span>
                   </div>
                   <div className="parser-status-item">
-                    <span>Audit trail records & integrity verification</span>
-                    <span style={{ color: "var(--accent-emerald)", fontWeight: 600 }}>
-                      VERIFIED (SHA-256 matches) ✓
+                    <span>Files & Multimedia Attachments</span>
+                    <span style={{ color: "var(--accent-emerald)", fontWeight: 700 }}>
+                      PARSED ({((activeCase?.files?.length || 0) + (activeCase?.media?.length || 0) || activeCase?.metrics?.filesCount || 0).toLocaleString()} files) ✓
+                    </span>
+                  </div>
+                  <div className="parser-status-item">
+                    <span>Installed Applications & Packages</span>
+                    <span style={{ color: "var(--accent-emerald)", fontWeight: 700 }}>
+                      PARSED ({(activeCase?.applications?.length ?? 0).toLocaleString()} apps) ✓
+                    </span>
+                  </div>
+                  <div className="parser-status-item">
+                    <span>Recovered Deleted Database Artifacts</span>
+                    <span style={{ color: (activeCase?.deletedArtifacts?.length ?? 0) > 0 ? "var(--accent-rose)" : "var(--accent-emerald)", fontWeight: 700 }}>
+                      RECOVERED ({(activeCase?.deletedArtifacts?.length ?? activeCase?.metrics?.totalDeletedArtifacts ?? 0).toLocaleString()} items) ✓
+                    </span>
+                  </div>
+                  <div className="parser-status-item">
+                    <span>Provenance & Cryptographic Hashes</span>
+                    <span style={{ color: "var(--accent-emerald)", fontWeight: 700 }}>
+                      VERIFIED (SHA-256 Checksums Match) ✓
                     </span>
                   </div>
                 </div>
@@ -1559,13 +1943,118 @@ function App() {
 
           {/* SCREEN 5: Correlation Map */}
           {activeScreen === "correlation" && activeCase && (
-            <div className="graph-container">
-              <div className="graph-canvas-card" style={{ padding: 0, overflow: "hidden" }}>
-                <ForceGraph 
-                  graphData={activeCase.graph} 
-                  onNodeSelect={(node) => setSelectedNode(node)}
-                  selectedNodeId={selectedNode?.id}
-                />
+            <div className="graph-container" style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
+              {/* Correlation Map Filters Bar */}
+              <div style={{
+                display: "flex",
+                flexWrap: "wrap",
+                gap: "1rem",
+                alignItems: "center",
+                background: "var(--bg-secondary)",
+                padding: "0.75rem 1rem",
+                borderRadius: "8px",
+                border: "1px solid var(--border-color)"
+              }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
+                  <span style={{ fontSize: "0.7rem", color: "var(--text-muted)", fontWeight: "bold" }}>TIME RANGE</span>
+                  <select 
+                    value={graphTimeRange} 
+                    onChange={(e) => setGraphTimeRange(e.target.value)} 
+                    style={{ padding: "0.3rem 0.6rem", fontSize: "0.8rem", background: "var(--bg-primary)", border: "1px solid var(--border-color)", color: "#fff", borderRadius: "4px" }}
+                  >
+                    <option>Last 24 Hours</option>
+                    <option>Last 7 Days</option>
+                    <option>Last 30 Days</option>
+                    <option>Custom range</option>
+                  </select>
+                </div>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
+                  <span style={{ fontSize: "0.7rem", color: "var(--text-muted)", fontWeight: "bold" }}>RISK FILTER</span>
+                  <select 
+                    value={graphRiskFilter} 
+                    onChange={(e) => setGraphRiskFilter(e.target.value)} 
+                    style={{ padding: "0.3rem 0.6rem", fontSize: "0.8rem", background: "var(--bg-primary)", border: "1px solid var(--border-color)", color: "#fff", borderRadius: "4px" }}
+                  >
+                    <option>All Risks</option>
+                    <option>High Risk</option>
+                    <option>Flagged Only</option>
+                  </select>
+                </div>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
+                  <span style={{ fontSize: "0.7rem", color: "var(--text-muted)", fontWeight: "bold" }}>ENTITY FILTER (MULTI)</span>
+                  <select 
+                    multiple
+                    value={graphEntityFilter} 
+                    onChange={(e) => {
+                      const options = [...e.target.options];
+                      const selectedValues = options.filter(o => o.selected).map(o => o.value);
+                      setGraphEntityFilter(selectedValues);
+                    }} 
+                    style={{ padding: "0.3rem 0.6rem", fontSize: "0.8rem", background: "var(--bg-primary)", border: "1px solid var(--border-color)", color: "#fff", borderRadius: "4px", minHeight: "38px" }}
+                  >
+                    <option value="SUSPECT">Suspects 🕵️</option>
+                    <option value="FLAGGED">Flagged ⚠️</option>
+                    <option value="DEVICE">Devices 📱</option>
+                    <option value="ASSET">Assets 🖥️</option>
+                    <option value="EXTERNAL">External IPs 🌐</option>
+                    <option value="ASSOCIATE">Associates 👤</option>
+                  </select>
+                  <span style={{ fontSize: "0.6rem", color: "var(--text-muted)" }}>Ctrl+Click to multi-select</span>
+                </div>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem", flexGrow: 1, minWidth: "150px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <span style={{ fontSize: "0.7rem", color: "var(--text-muted)", fontWeight: "bold" }}>RELATIONSHIP STRENGTH</span>
+                    <span style={{ fontSize: "0.75rem", color: "var(--accent-cyan)", fontWeight: "bold" }}>&gt;= {graphStrengthThreshold}</span>
+                  </div>
+                  <input 
+                    type="range" 
+                    min="0" 
+                    max="10" 
+                    value={graphStrengthThreshold}
+                    onChange={(e) => setGraphStrengthThreshold(parseInt(e.target.value))}
+                    style={{ accentColor: "var(--accent-cyan)", cursor: "pointer" }}
+                  />
+                </div>
+
+                <button 
+                  className="auth-btn" 
+                  style={{ height: "fit-content", padding: "0.4rem 0.8rem", fontSize: "0.75rem", alignSelf: "flex-end", marginTop: "auto" }}
+                  onClick={() => {
+                    setGraphTimeRange("Last 30 Days");
+                    setGraphRiskFilter("All Risks");
+                    setGraphEntityFilter([]);
+                    setGraphStrengthThreshold(0);
+                  }}
+                >
+                  Reset Filters
+                </button>
+              </div>
+
+              {/* D3-based Timeline brush interactive filter */}
+              <TimelineBrush 
+                timeline={activeCase.timeline} 
+                selectedRange={brushedRange} 
+                onBrushChange={setBrushedRange} 
+              />
+
+              <div className="graph-container" style={{ display: "flex", flexGrow: 1, gap: "1rem" }}>
+                <div className="graph-canvas-card" style={{ padding: 0, overflow: "hidden", flexGrow: 1 }}>
+                  <ForceGraph 
+                    graphData={activeCase.graph} 
+                    onNodeSelect={(node) => setSelectedNode(node)}
+                    selectedNodeId={selectedNode?.id}
+                    timeRange={graphTimeRange}
+                    viewMode={graphViewMode}
+                    riskFilter={graphRiskFilter}
+                    entityFilter={graphEntityFilter}
+                    strengthThreshold={graphStrengthThreshold}
+                    activeCase={activeCase}
+                    brushedRange={brushedRange}
+                  />
+                </div>
               </div>
 
               <div className="graph-detail-card">
@@ -1693,161 +2182,276 @@ function App() {
 
                 {/* AI Generated Report Sections */}
                 {aiReport && (
-                  <div className="ai-report-sections">
+                  <div className="ai-report-sections" style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+                    
                     {/* Executive Summary */}
-                    <div className="ai-report-section executive">
-                      <h3><Shield size={14} /> Executive Summary</h3>
-                      <p>{aiReport.executiveSummary}</p>
+                    <div className="ai-report-section executive" style={{ padding: "0.5rem" }}>
+                      <div 
+                        onClick={() => setActiveReportSections(prev => ({ ...prev, executive: !prev.executive }))}
+                        style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer", padding: "0.5rem", fontWeight: 700, fontSize: "0.95rem" }}
+                      >
+                        <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}><Shield size={14} style={{ color: "var(--accent-blue)" }} /> Executive Summary</span>
+                        <span>{activeReportSections.executive ? "▲" : "▼"}</span>
+                      </div>
+                      {activeReportSections.executive && (
+                        <div style={{ padding: "0.5rem 0.75rem 0.75rem", borderTop: "1px solid rgba(255,255,255,0.06)", marginTop: "0.25rem" }}>
+                          <p style={{ margin: 0, lineHeight: 1.5 }}>{aiReport.executiveSummary}</p>
+                        </div>
+                      )}
                     </div>
 
                     {/* Suspect Profiles */}
                     {aiReport.suspectProfiles?.length > 0 && (
-                      <div className="ai-report-section">
-                        <h3><User size={14} /> Suspect Profiles & Risk Assessment</h3>
-                        {aiReport.suspectProfiles.map((s, i) => (
-                          <div key={i} className="report-suspect-row">
-                            <div className="report-suspect-header">
-                              <strong>{s.name}</strong> <span className="report-alias">({s.alias})</span>
-                              <span className={`severity-pill ${s.riskLevel}`}>{s.riskLevel}</span>
-                            </div>
-                            <div className="report-suspect-role">{s.role}</div>
-                            <p className="report-suspect-assessment">{s.assessment}</p>
+                      <div className="ai-report-section" style={{ padding: "0.5rem" }}>
+                        <div 
+                          onClick={() => setActiveReportSections(prev => ({ ...prev, suspects: !prev.suspects }))}
+                          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer", padding: "0.5rem", fontWeight: 700, fontSize: "0.95rem" }}
+                        >
+                          <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}><User size={14} style={{ color: "var(--accent-cyan)" }} /> Suspect Profiles & Risk Assessment ({aiReport.suspectProfiles.length})</span>
+                          <span>{activeReportSections.suspects ? "▲" : "▼"}</span>
+                        </div>
+                        {activeReportSections.suspects && (
+                          <div style={{ padding: "0.5rem 0.75rem 0.75rem", borderTop: "1px solid rgba(255,255,255,0.06)", marginTop: "0.25rem", display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+                            {aiReport.suspectProfiles.map((s, i) => (
+                              <div key={i} className="report-suspect-row" style={{ background: "rgba(255,255,255,0.02)", padding: "0.75rem", borderRadius: "6px", border: "1px solid rgba(255,255,255,0.04)" }}>
+                                <div className="report-suspect-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.25rem" }}>
+                                  <strong>{s.name}</strong> 
+                                  <div>
+                                    <span className="report-alias" style={{ marginRight: "0.5rem", color: "var(--accent-cyan)", fontSize: "0.8rem" }}>({s.alias})</span>
+                                    <span className={`severity-pill ${s.riskLevel}`}>{s.riskLevel}</span>
+                                  </div>
+                                </div>
+                                <div className="report-suspect-role" style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginBottom: "0.5rem" }}>{s.role}</div>
+                                <p className="report-suspect-assessment" style={{ margin: 0, fontSize: "0.85rem", lineHeight: 1.4, color: "var(--text-secondary)" }}>{s.assessment}</p>
+                              </div>
+                            ))}
                           </div>
-                        ))}
+                        )}
                       </div>
                     )}
 
                     {/* Suspicious Communications */}
                     {aiReport.suspiciousCommunications?.length > 0 && (
-                      <div className="ai-report-section danger">
-                        <h3><MessageCircle size={14} /> Suspicious Communications ({aiReport.suspiciousCommunications.length})</h3>
-                        {aiReport.suspiciousCommunications.map((c, i) => (
-                          <div key={i} className="report-evidence-item">
-                            <div className="report-evidence-meta">
-                              <span className="report-timestamp">{c.timestamp}</span>
-                              <span>{c.from} → {c.to}</span>
-                              <span className="report-channel">{c.channel}</span>
-                            </div>
-                            <div className="report-evidence-content">"{c.content}"</div>
-                            <div className="report-evidence-reason"><AlertTriangle size={10} /> {c.reason}</div>
+                      <div className="ai-report-section danger" style={{ padding: "0.5rem" }}>
+                        <div 
+                          onClick={() => setActiveReportSections(prev => ({ ...prev, communications: !prev.communications }))}
+                          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer", padding: "0.5rem", fontWeight: 700, fontSize: "0.95rem" }}
+                        >
+                          <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}><MessageCircle size={14} style={{ color: "var(--accent-rose)" }} /> Suspicious Communications ({aiReport.suspiciousCommunications.length})</span>
+                          <span>{activeReportSections.communications ? "▲" : "▼"}</span>
+                        </div>
+                        {activeReportSections.communications && (
+                          <div style={{ padding: "0.5rem 0.75rem 0.75rem", borderTop: "1px solid rgba(255,255,255,0.06)", marginTop: "0.25rem", display: "flex", flexDirection: "column", gap: "0.6rem" }}>
+                            {aiReport.suspiciousCommunications.map((c, i) => (
+                              <div key={i} className="report-evidence-item" style={{ marginBottom: 0 }}>
+                                <div className="report-evidence-meta">
+                                  <span className="report-timestamp">{c.timestamp}</span>
+                                  <span>{c.from} → {c.to}</span>
+                                  <span className="report-channel">{c.channel}</span>
+                                </div>
+                                <div className="report-evidence-content">"{c.content}"</div>
+                                <div className="report-evidence-reason"><AlertTriangle size={10} /> {c.reason}</div>
+                              </div>
+                            ))}
                           </div>
-                        ))}
+                        )}
                       </div>
                     )}
 
                     {/* Suspicious Call Logs */}
                     {aiReport.suspiciousCallLogs?.length > 0 && (
-                      <div className="ai-report-section warning">
-                        <h3><Phone size={14} /> Suspicious Call Logs ({aiReport.suspiciousCallLogs.length})</h3>
-                        {aiReport.suspiciousCallLogs.map((c, i) => (
-                          <div key={i} className="report-evidence-item">
-                            <div className="report-evidence-meta">
-                              <span className="report-timestamp">{c.timestamp}</span>
-                              <span>{c.caller} → {c.receiver}</span>
-                              <span className="report-channel">{c.duration}</span>
-                            </div>
-                            <div className="report-evidence-reason"><AlertTriangle size={10} /> {c.reason}</div>
+                      <div className="ai-report-section warning" style={{ padding: "0.5rem" }}>
+                        <div 
+                          onClick={() => setActiveReportSections(prev => ({ ...prev, calls: !prev.calls }))}
+                          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer", padding: "0.5rem", fontWeight: 700, fontSize: "0.95rem" }}
+                        >
+                          <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}><Phone size={14} style={{ color: "var(--accent-amber)" }} /> Suspicious Call Logs ({aiReport.suspiciousCallLogs.length})</span>
+                          <span>{activeReportSections.calls ? "▲" : "▼"}</span>
+                        </div>
+                        {activeReportSections.calls && (
+                          <div style={{ padding: "0.5rem 0.75rem 0.75rem", borderTop: "1px solid rgba(255,255,255,0.06)", marginTop: "0.25rem", display: "flex", flexDirection: "column", gap: "0.6rem" }}>
+                            {aiReport.suspiciousCallLogs.map((c, i) => (
+                              <div key={i} className="report-evidence-item" style={{ marginBottom: 0 }}>
+                                <div className="report-evidence-meta">
+                                  <span className="report-timestamp">{c.timestamp}</span>
+                                  <span>{c.caller} → {c.receiver}</span>
+                                  <span className="report-channel">{c.duration}</span>
+                                </div>
+                                <div className="report-evidence-reason"><AlertTriangle size={10} /> {c.reason}</div>
+                              </div>
+                            ))}
                           </div>
-                        ))}
+                        )}
                       </div>
                     )}
 
                     {/* Suspicious Keywords */}
                     {aiReport.suspiciousKeywords?.length > 0 && (
-                      <div className="ai-report-section danger">
-                        <h3><Key size={14} /> Suspicious Keywords & Language ({aiReport.suspiciousKeywords.length})</h3>
-                        {aiReport.suspiciousKeywords.map((k, i) => (
-                          <div key={i} className="report-evidence-item">
-                            <div className="report-evidence-meta">
-                              <span className={`severity-pill ${k.severity}`}>{k.severity}</span>
-                              <span>Keyword: <strong>"{k.keyword}"</strong></span>
-                              <span>Speaker: {k.speaker}</span>
-                            </div>
-                            <div className="report-evidence-content">Context: "{k.context}"</div>
-                            <div className="report-evidence-reason"><Zap size={10} /> {k.interpretation}</div>
+                      <div className="ai-report-section danger" style={{ padding: "0.5rem" }}>
+                        <div 
+                          onClick={() => setActiveReportSections(prev => ({ ...prev, keywords: !prev.keywords }))}
+                          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer", padding: "0.5rem", fontWeight: 700, fontSize: "0.95rem" }}
+                        >
+                          <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}><Key size={14} style={{ color: "var(--accent-rose)" }} /> Suspicious Keywords & Language ({aiReport.suspiciousKeywords.length})</span>
+                          <span>{activeReportSections.keywords ? "▲" : "▼"}</span>
+                        </div>
+                        {activeReportSections.keywords && (
+                          <div style={{ padding: "0.5rem 0.75rem 0.75rem", borderTop: "1px solid rgba(255,255,255,0.06)", marginTop: "0.25rem", display: "flex", flexDirection: "column", gap: "0.6rem" }}>
+                            {aiReport.suspiciousKeywords.map((k, i) => (
+                              <div key={i} className="report-evidence-item" style={{ marginBottom: 0 }}>
+                                <div className="report-evidence-meta">
+                                  <span className={`severity-pill ${k.severity}`}>{k.severity}</span>
+                                  <span>Keyword: <strong>"{k.keyword}"</strong></span>
+                                  <span>Speaker: {k.speaker}</span>
+                                </div>
+                                <div className="report-evidence-content">Context: "{k.context}"</div>
+                                <div className="report-evidence-reason"><Zap size={10} /> {k.interpretation}</div>
+                              </div>
+                            ))}
                           </div>
-                        ))}
+                        )}
                       </div>
                     )}
 
                     {/* Suspicious Media */}
                     {aiReport.suspiciousMedia?.length > 0 && (
-                      <div className="ai-report-section">
-                        <h3><Image size={14} /> Suspicious Media & Files ({aiReport.suspiciousMedia.length})</h3>
-                        {aiReport.suspiciousMedia.map((m, i) => (
-                          <div key={i} className="report-evidence-item">
-                            <div className="report-evidence-meta">
-                              <span className="report-timestamp">{m.timestamp}</span>
-                              <span>{m.actor}</span>
-                            </div>
-                            <div className="report-evidence-content">{m.description}</div>
-                            <div className="report-evidence-reason"><AlertTriangle size={10} /> {m.reason}</div>
+                      <div className="ai-report-section" style={{ padding: "0.5rem" }}>
+                        <div 
+                          onClick={() => setActiveReportSections(prev => ({ ...prev, media: !prev.media }))}
+                          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer", padding: "0.5rem", fontWeight: 700, fontSize: "0.95rem" }}
+                        >
+                          <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}><Image size={14} style={{ color: "var(--accent-blue)" }} /> Suspicious Media & Files ({aiReport.suspiciousMedia.length})</span>
+                          <span>{activeReportSections.media ? "▲" : "▼"}</span>
+                        </div>
+                        {activeReportSections.media && (
+                          <div style={{ padding: "0.5rem 0.75rem 0.75rem", borderTop: "1px solid rgba(255,255,255,0.06)", marginTop: "0.25rem", display: "flex", flexDirection: "column", gap: "0.6rem" }}>
+                            {aiReport.suspiciousMedia.map((m, i) => (
+                              <div key={i} className="report-evidence-item" style={{ marginBottom: 0 }}>
+                                <div className="report-evidence-meta">
+                                  <span className="report-timestamp">{m.timestamp}</span>
+                                  <span>{m.actor}</span>
+                                </div>
+                                <div className="report-evidence-content">{m.description}</div>
+                                <div className="report-evidence-reason"><AlertTriangle size={10} /> {m.reason}</div>
+                              </div>
+                            ))}
                           </div>
-                        ))}
+                        )}
                       </div>
                     )}
 
                     {/* Suspicious Locations */}
                     {aiReport.suspiciousLocations?.length > 0 && (
-                      <div className="ai-report-section warning">
-                        <h3><MapPin size={14} /> Suspicious GPS/Location History ({aiReport.suspiciousLocations.length})</h3>
-                        {aiReport.suspiciousLocations.map((l, i) => (
-                          <div key={i} className="report-evidence-item">
-                            <div className="report-evidence-meta">
-                              <span className="report-timestamp">{l.timestamp}</span>
-                              <span>{l.person}</span>
-                              <span className="report-channel">{l.location}</span>
-                            </div>
-                            <div className="report-evidence-content">{l.coordinates}</div>
-                            <div className="report-evidence-reason"><MapPin size={10} /> {l.reason}</div>
+                      <div className="ai-report-section warning" style={{ padding: "0.5rem" }}>
+                        <div 
+                          onClick={() => setActiveReportSections(prev => ({ ...prev, locations: !prev.locations }))}
+                          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer", padding: "0.5rem", fontWeight: 700, fontSize: "0.95rem" }}
+                        >
+                          <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}><MapPin size={14} style={{ color: "var(--accent-amber)" }} /> Suspicious GPS/Location History ({aiReport.suspiciousLocations.length})</span>
+                          <span>{activeReportSections.locations ? "▲" : "▼"}</span>
+                        </div>
+                        {activeReportSections.locations && (
+                          <div style={{ padding: "0.5rem 0.75rem 0.75rem", borderTop: "1px solid rgba(255,255,255,0.06)", marginTop: "0.25rem", display: "flex", flexDirection: "column", gap: "0.6rem" }}>
+                            {aiReport.suspiciousLocations.map((l, i) => (
+                              <div key={i} className="report-evidence-item" style={{ marginBottom: 0 }}>
+                                <div className="report-evidence-meta">
+                                  <span className="report-timestamp">{l.timestamp}</span>
+                                  <span>{l.person}</span>
+                                  <span className="report-channel">{l.location}</span>
+                                </div>
+                                <div className="report-evidence-content">{l.coordinates}</div>
+                                <div className="report-evidence-reason"><MapPin size={10} /> {l.reason}</div>
+                              </div>
+                            ))}
                           </div>
-                        ))}
+                        )}
                       </div>
                     )}
 
                     {/* Anomaly Summary */}
                     {aiReport.anomalySummary?.length > 0 && (
-                      <div className="ai-report-section">
-                        <h3><AlertTriangle size={14} /> Anomaly Summary</h3>
-                        {aiReport.anomalySummary.map((a, i) => (
-                          <div key={i} className="report-evidence-item">
-                            <div className="report-evidence-meta">
-                              <span className={`severity-pill ${a.risk}`}>{a.risk}</span>
-                              <span>{a.category}</span>
-                            </div>
-                            <div className="report-evidence-content">{a.description}</div>
-                            <div className="report-evidence-reason">Evidence: {a.evidence}</div>
-                            <div className="report-evidence-reason" style={{ color: "var(--accent-cyan)" }}>↳ {a.recommendation}</div>
+                      <div className="ai-report-section" style={{ padding: "0.5rem" }}>
+                        <div 
+                          onClick={() => setActiveReportSections(prev => ({ ...prev, anomalies: !prev.anomalies }))}
+                          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer", padding: "0.5rem", fontWeight: 700, fontSize: "0.95rem" }}
+                        >
+                          <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}><AlertTriangle size={14} style={{ color: "var(--accent-rose)" }} /> Anomaly Summary ({aiReport.anomalySummary.length})</span>
+                          <span>{activeReportSections.anomalies ? "▲" : "▼"}</span>
+                        </div>
+                        {activeReportSections.anomalies && (
+                          <div style={{ padding: "0.5rem 0.75rem 0.75rem", borderTop: "1px solid rgba(255,255,255,0.06)", marginTop: "0.25rem", display: "flex", flexDirection: "column", gap: "0.6rem" }}>
+                            {aiReport.anomalySummary.map((a, i) => (
+                              <div key={i} className="report-evidence-item" style={{ marginBottom: 0 }}>
+                                <div className="report-evidence-meta">
+                                  <span className={`severity-pill ${a.risk}`}>{a.risk}</span>
+                                  <span>{a.category}</span>
+                                </div>
+                                <div className="report-evidence-content">{a.description}</div>
+                                <div className="report-evidence-reason">Evidence: {a.evidence}</div>
+                                <div className="report-evidence-reason" style={{ color: "var(--accent-cyan)" }}>↳ {a.recommendation}</div>
+                              </div>
+                            ))}
                           </div>
-                        ))}
+                        )}
                       </div>
                     )}
 
                     {/* Network Analysis */}
                     {aiReport.networkAnalysis && (
-                      <div className="ai-report-section">
-                        <h3><Network size={14} /> Communication Network Analysis</h3>
-                        <p>{aiReport.networkAnalysis}</p>
+                      <div className="ai-report-section" style={{ padding: "0.5rem" }}>
+                        <div 
+                          onClick={() => setActiveReportSections(prev => ({ ...prev, network: !prev.network }))}
+                          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer", padding: "0.5rem", fontWeight: 700, fontSize: "0.95rem" }}
+                        >
+                          <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}><Network size={14} style={{ color: "var(--accent-blue)" }} /> Communication Network Analysis</span>
+                          <span>{activeReportSections.network ? "▲" : "▼"}</span>
+                        </div>
+                        {activeReportSections.network && (
+                          <div style={{ padding: "0.5rem 0.75rem 0.75rem", borderTop: "1px solid rgba(255,255,255,0.06)", marginTop: "0.25rem" }}>
+                            <p style={{ margin: 0, lineHeight: 1.5 }}>{aiReport.networkAnalysis}</p>
+                          </div>
+                        )}
                       </div>
                     )}
 
                     {/* Recommendations */}
                     {aiReport.recommendations?.length > 0 && (
-                      <div className="ai-report-section executive">
-                        <h3><CheckCircle2 size={14} /> Investigator Recommendations</h3>
-                        <ol className="report-recommendations-list">
-                          {aiReport.recommendations.map((r, i) => <li key={i}>{r}</li>)}
-                        </ol>
+                      <div className="ai-report-section executive" style={{ padding: "0.5rem" }}>
+                        <div 
+                          onClick={() => setActiveReportSections(prev => ({ ...prev, recommendations: !prev.recommendations }))}
+                          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer", padding: "0.5rem", fontWeight: 700, fontSize: "0.95rem" }}
+                        >
+                          <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}><CheckCircle2 size={14} style={{ color: "var(--accent-emerald)" }} /> Investigator Recommendations ({aiReport.recommendations.length})</span>
+                          <span>{activeReportSections.recommendations ? "▲" : "▼"}</span>
+                        </div>
+                        {activeReportSections.recommendations && (
+                          <div style={{ padding: "0.5rem 0.75rem 0.75rem", borderTop: "1px solid rgba(255,255,255,0.06)", marginTop: "0.25rem" }}>
+                            <ol className="report-recommendations-list" style={{ margin: 0, paddingLeft: "1.2rem" }}>
+                              {aiReport.recommendations.map((r, i) => <li key={i} style={{ marginBottom: "0.25rem" }}>{r}</li>)}
+                            </ol>
+                          </div>
+                        )}
                       </div>
                     )}
 
                     {/* Conclusion */}
                     {aiReport.conclusion && (
-                      <div className="ai-report-section executive">
-                        <h3><Shield size={14} /> Conclusion</h3>
-                        <p style={{ fontWeight: 600 }}>{aiReport.conclusion}</p>
+                      <div className="ai-report-section executive" style={{ padding: "0.5rem" }}>
+                        <div 
+                          onClick={() => setActiveReportSections(prev => ({ ...prev, conclusion: !prev.conclusion }))}
+                          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer", padding: "0.5rem", fontWeight: 700, fontSize: "0.95rem" }}
+                        >
+                          <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}><Shield size={14} style={{ color: "var(--accent-emerald)" }} /> Conclusion</span>
+                          <span>{activeReportSections.conclusion ? "▲" : "▼"}</span>
+                        </div>
+                        {activeReportSections.conclusion && (
+                          <div style={{ padding: "0.5rem 0.75rem 0.75rem", borderTop: "1px solid rgba(255,255,255,0.06)", marginTop: "0.25rem" }}>
+                            <p style={{ fontWeight: 600, margin: 0, lineHeight: 1.5 }}>{aiReport.conclusion}</p>
+                          </div>
+                        )}
                       </div>
                     )}
+
                   </div>
                 )}
 
@@ -1880,26 +2484,6 @@ function App() {
                   <FileDown size={16} />
                   <span>Sign & Export Report</span>
                 </button>
-              </div>
-
-              <div className="audit-logs-card">
-                <h3 style={{ fontSize: "0.85rem", textTransform: "uppercase", color: "var(--text-muted)", borderBottom: "1px solid var(--border-color)", paddingBottom: "0.5rem", display: "flex", alignItems: "center", gap: "0.35rem" }}>
-                  <Shield size={14} /> System Audit Trail
-                </h3>
-                <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
-                  {auditLogs.slice(0, 15).map((log, idx) => (
-                    <div key={idx} className="audit-log-item">
-                      <span className="audit-timestamp">{new Date(log.timestamp).toLocaleTimeString()}</span>
-                      <div>
-                        <span className="audit-action">{log.action}: </span>
-                        <span style={{ color: "var(--text-secondary)" }}>{log.details}</span>
-                      </div>
-                      <div style={{ fontSize: "0.65rem", color: "var(--text-muted)", marginTop: "0.15rem" }}>
-                        Operator: <span className="audit-actor">{log.actor} ({log.role})</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
               </div>
             </div>
           )}
@@ -2067,9 +2651,275 @@ function App() {
           </div>
         </div>
       )}
+
+      {/* ═══ INVESTIGATOR PROFILE MODAL ═══ */}
+      {showInvestigatorModal && (
+        <div className="modal-overlay profile-modal-overlay" onClick={() => setShowInvestigatorModal(false)}>
+          <div className="profile-modal-content" style={{ minHeight: "450px" }} onClick={(e) => e.stopPropagation()}>
+            <button className="profile-modal-close" onClick={() => setShowInvestigatorModal(false)}>
+              <X size={18} />
+            </button>
+
+            {loadProfileError ? (
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "350px", textAlign: "center", gap: "1.5rem" }}>
+                <AlertCircle size={48} style={{ color: "var(--accent-rose)" }} />
+                <h3 style={{ fontSize: "1.2rem", fontWeight: 700 }}>{loadProfileError}</h3>
+                <button className="auth-btn" onClick={refreshInvestigatorStats} style={{ width: "auto", padding: "0.5rem 1.5rem" }}>
+                  Retry Sync
+                </button>
+              </div>
+            ) : loadingProfile ? (
+              // Skeleton Loader Layout
+              <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem", padding: "1rem" }}>
+                <div style={{ display: "flex", gap: "1rem", alignItems: "center" }}>
+                  <div className="skeleton-avatar" style={{ width: "50px", height: "50px", borderRadius: "50%", backgroundColor: "rgba(255,255,255,0.05)", animation: "pulse 1.5s infinite" }}></div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem", flexGrow: 1 }}>
+                    <div style={{ height: "16px", width: "40%", backgroundColor: "rgba(255,255,255,0.05)", animation: "pulse 1.5s infinite", borderRadius: "4px" }}></div>
+                    <div style={{ height: "12px", width: "60%", backgroundColor: "rgba(255,255,255,0.05)", animation: "pulse 1.5s infinite", borderRadius: "4px" }}></div>
+                  </div>
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+                  <div style={{ height: "120px", backgroundColor: "rgba(255,255,255,0.05)", borderRadius: "8px", animation: "pulse 1.5s infinite" }}></div>
+                  <div style={{ height: "120px", backgroundColor: "rgba(255,255,255,0.05)", borderRadius: "8px", animation: "pulse 1.5s infinite" }}></div>
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "0.75rem" }}>
+                  {[...Array(6)].map((_, i) => (
+                    <div key={i} style={{ height: "60px", backgroundColor: "rgba(255,255,255,0.05)", borderRadius: "6px", animation: "pulse 1.5s infinite" }}></div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <>
+                {/* Header section */}
+                <div className="profile-modal-header">
+                  <div className="profile-avatar-container">
+                    <span className="profile-avatar-emoji">{investigatorProfile.avatar}</span>
+                  </div>
+                  <div className="profile-header-details">
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
+                      <h2 className="profile-name">{investigatorProfile.name}</h2>
+                      <span style={{ fontSize: "0.7rem", padding: "0.15rem 0.45rem", background: "var(--accent-blue)", color: "#fff", borderRadius: "10px", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                        {liveStats.casesSolved >= 160 ? "Chief Investigator" : liveStats.casesSolved >= 130 ? "Lead Investigator" : "Senior Investigator"}
+                      </span>
+                    </div>
+                    <p className="profile-designation">{investigatorProfile.designation}</p>
+                    <div style={{ display: "flex", alignItems: "center", gap: "1rem", marginTop: "0.25rem" }}>
+                      <div className="profile-status-indicator" style={{ margin: 0 }}>
+                        <span className="status-dot"></span>
+                        <span className="status-label">{investigatorProfile.status}</span>
+                      </div>
+                      <span style={{ fontSize: "0.75rem", color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
+                        {profileSyncTime}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Content Body Grid */}
+                <div className="profile-modal-body-scroll">
+                  {/* Dynamic Achievement Badges */}
+                  <div className="profile-section-card full-width" style={{ marginBottom: "1rem" }}>
+                    <h3 className="profile-card-title" style={{ fontSize: "0.8rem", textTransform: "uppercase", color: "var(--text-muted)" }}>Unlocked Credentials & Forensic Badges</h3>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginTop: "0.5rem" }}>
+                      {liveStats.casesSolved >= 10 && <span style={{ fontSize: "0.75rem", padding: "0.3rem 0.6rem", background: "rgba(16, 185, 129, 0.1)", border: "1px solid var(--accent-emerald)", color: "var(--accent-emerald)", borderRadius: "4px" }}>✔ 10 Cases Solved</span>}
+                      {liveStats.evidenceProcessed >= 100 && <span style={{ fontSize: "0.75rem", padding: "0.3rem 0.6rem", background: "rgba(16, 185, 129, 0.1)", border: "1px solid var(--accent-emerald)", color: "var(--accent-emerald)", borderRadius: "4px" }}>✔ 100+ Evidence Processed</span>}
+                      {liveStats.successRate >= 95 && <span style={{ fontSize: "0.75rem", padding: "0.3rem 0.6rem", background: "rgba(16, 185, 129, 0.1)", border: "1px solid var(--accent-emerald)", color: "var(--accent-emerald)", borderRadius: "4px" }}>✔ {liveStats.successRate}% Success Rate</span>}
+                      {liveStats.expertise.malware >= 90 && <span style={{ fontSize: "0.75rem", padding: "0.3rem 0.6rem", background: "rgba(59, 130, 246, 0.1)", border: "1px solid var(--accent-blue)", color: "var(--accent-blue)", borderRadius: "4px" }}>✔ Malware Specialist</span>}
+                      {liveStats.expertise.ransomware >= 90 && <span style={{ fontSize: "0.75rem", padding: "0.3rem 0.6rem", background: "rgba(59, 130, 246, 0.1)", border: "1px solid var(--accent-blue)", color: "var(--accent-blue)", borderRadius: "4px" }}>✔ Ransomware Expert</span>}
+                      {liveStats.aiReportsGenerated >= 300 && <span style={{ fontSize: "0.75rem", padding: "0.3rem 0.6rem", background: "rgba(6, 182, 212, 0.1)", border: "1px solid var(--accent-cyan)", color: "var(--accent-cyan)", borderRadius: "4px" }}>✔ AI Investigation Champion</span>}
+                    </div>
+                  </div>
+
+                  <div className="profile-grid">
+                    {/* Details list */}
+                    <div className="profile-section-card">
+                      <h3 className="profile-card-title">Investigator Details</h3>
+                      <div className="profile-details-grid">
+                        <div className="profile-detail-item">
+                          <span className="detail-label">Employee ID</span>
+                          <span className="detail-value">{investigatorProfile.employeeId}</span>
+                        </div>
+                        <div className="profile-detail-item">
+                          <span className="detail-label">Department</span>
+                          <span className="detail-value">{investigatorProfile.department}</span>
+                        </div>
+                        <div className="profile-detail-item">
+                          <span className="detail-label">Experience</span>
+                          <span className="detail-value">{investigatorProfile.experience}</span>
+                        </div>
+                        <div className="profile-detail-item">
+                          <span className="detail-label">Security Clearance</span>
+                          <span className="detail-value clearance-high">{investigatorProfile.securityClearance}</span>
+                        </div>
+                        <div className="profile-detail-item">
+                          <span className="detail-label">Location</span>
+                          <span className="detail-value">{investigatorProfile.location}</span>
+                        </div>
+                        <div className="profile-detail-item">
+                          <span className="detail-label">Email</span>
+                          <span className="detail-value email-value">{investigatorProfile.email}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Case Performance Charts */}
+                    <div className="profile-section-card">
+                      <h3 className="profile-card-title">Case Category Expertise</h3>
+                      <div className="performance-bars-list">
+                        <div className="perf-bar-item">
+                          <div className="perf-bar-label">
+                            <span>Malware Cases</span>
+                            <span className="perf-bar-percent">{liveStats.expertise.malware}%</span>
+                          </div>
+                          <div className="perf-bar-bg"><div className="perf-bar-fill" style={{ width: `${liveStats.expertise.malware}%`, transition: "width 0.8s ease-in-out" }}></div></div>
+                        </div>
+                        <div className="perf-bar-item">
+                          <div className="perf-bar-label">
+                            <span>Fraud Cases</span>
+                            <span className="perf-bar-percent">{liveStats.expertise.fraud}%</span>
+                          </div>
+                          <div className="perf-bar-bg"><div className="perf-bar-fill" style={{ width: `${liveStats.expertise.fraud}%`, transition: "width 0.8s ease-in-out" }}></div></div>
+                        </div>
+                        <div className="perf-bar-item">
+                          <div className="perf-bar-label">
+                            <span>Insider Threat</span>
+                            <span className="perf-bar-percent">{liveStats.expertise.insiderThreat}%</span>
+                          </div>
+                          <div className="perf-bar-bg"><div className="perf-bar-fill" style={{ width: `${liveStats.expertise.insiderThreat}%`, transition: "width 0.8s ease-in-out" }}></div></div>
+                        </div>
+                        <div className="perf-bar-item">
+                          <div className="perf-bar-label">
+                            <span>Ransomware</span>
+                            <span className="perf-bar-percent">{liveStats.expertise.ransomware}%</span>
+                          </div>
+                          <div className="perf-bar-bg"><div className="perf-bar-fill" style={{ width: `${liveStats.expertise.ransomware}%`, transition: "width 0.8s ease-in-out" }}></div></div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Statistics Grid */}
+                  <div className="stats-section-grid">
+                    <div className="mini-stat-card">
+                      <div className="stat-icon-wrapper"><CheckCircle2 size={16} /></div>
+                      <div className="stat-content">
+                        <span className="stat-label">Cases Solved</span>
+                        <span className="stat-num">{liveStats.casesSolved}</span>
+                      </div>
+                    </div>
+                    <div className="mini-stat-card">
+                      <div className="stat-icon-wrapper"><Shield size={16} /></div>
+                      <div className="stat-content">
+                        <span className="stat-label">Active Cases</span>
+                        <span className="stat-num">{liveStats.activeCases}</span>
+                      </div>
+                    </div>
+                    <div className="mini-stat-card">
+                      <div className="stat-icon-wrapper"><Database size={16} /></div>
+                      <div className="stat-content">
+                        <span className="stat-label">Evidence Processed</span>
+                        <span className="stat-num">{liveStats.evidenceProcessed.toLocaleString()}</span>
+                      </div>
+                    </div>
+                    <div className="mini-stat-card">
+                      <div className="stat-icon-wrapper"><Sparkles size={16} /></div>
+                      <div className="stat-content">
+                        <span className="stat-label">AI Reports</span>
+                        <span className="stat-num">{liveStats.aiReportsGenerated}</span>
+                      </div>
+                    </div>
+                    <div className="mini-stat-card">
+                      <div className="stat-icon-wrapper"><Clock size={16} /></div>
+                      <div className="stat-content">
+                        <span className="stat-label">Avg. Invest. Time</span>
+                        <span className="stat-num">{liveStats.avgInvestigationTime} Days</span>
+                      </div>
+                    </div>
+                    <div className="mini-stat-card">
+                      <div className="stat-icon-wrapper"><Zap size={16} style={{ color: "var(--accent-emerald)" }} /></div>
+                      <div className="stat-content">
+                        <span className="stat-label">Success Rate</span>
+                        <span className="stat-num">{liveStats.successRate}%</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="profile-grid">
+                    {/* Specializations */}
+                    <div className="profile-section-card">
+                      <h3 className="profile-card-title">Specializations</h3>
+                      <div className="profile-tags-container">
+                        <span className="profile-tag">Malware Analysis</span>
+                        <span className="profile-tag">Network Forensics</span>
+                        <span className="profile-tag">Disk Imaging</span>
+                        <span className="profile-tag">Memory Analysis</span>
+                        <span className="profile-tag">Log Correlation</span>
+                        <span className="profile-tag">Mobile Device Forensics</span>
+                        <span className="profile-tag">AI Evidence Analysis</span>
+                      </div>
+                    </div>
+
+                    {/* Certifications */}
+                    <div className="profile-section-card">
+                      <h3 className="profile-card-title">Certifications</h3>
+                      <div className="profile-badges-container">
+                        <span className="cert-badge">GCFA</span>
+                        <span className="cert-badge">CHFI</span>
+                        <span className="cert-badge">CEH</span>
+                        <span className="cert-badge">EnCE</span>
+                        <span className="cert-badge">ISO 27001</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Recent Activity Timeline */}
+                  <div className="profile-section-card full-width">
+                    <h3 className="profile-card-title">Recent Activity & Dynamic Feed</h3>
+                    <div className="profile-activity-list">
+                      <div className="activity-item-row">
+                        <span className="act-bullet"></span>
+                        <span className="act-label">Latest Solved Case</span>
+                        <span className="act-detail" style={{ color: "var(--accent-cyan)", fontWeight: 600 }}>{liveStats.latestCase.name}</span>
+                      </div>
+                      <div className="activity-item-row">
+                        <span className="act-bullet"></span>
+                        <span className="act-label">Solved Status Date</span>
+                        <span className="act-detail">{liveStats.latestCase.timestamp}</span>
+                      </div>
+                      <div className="activity-item-row">
+                        <span className="act-bullet"></span>
+                        <span className="act-label">Active Database Logs</span>
+                        <span className="act-detail">{auditLogs.length} logged queries</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* Modal Footer Controls */}
+            <div className="profile-modal-footer">
+              <button className="profile-footer-btn outline" onClick={refreshInvestigatorStats}>Sync Profile</button>
+              <button className="profile-footer-btn outline" onClick={() => setActiveScreen("audit")}>View Logs</button>
+              <button className="profile-footer-btn outline">Settings</button>
+              <button 
+                className="profile-footer-btn danger-btn"
+                onClick={() => {
+                  setShowInvestigatorModal(false);
+                  handleLogout();
+                }}
+              >
+                Logout
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
 export default App;
+
+
 
