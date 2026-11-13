@@ -1,0 +1,204 @@
+{
+  "timestamp": "2026-10-08T04:23:02.745Z",
+  "benchmarkDurationMs": 5.899700000000003,
+  "environment": {
+    "nodeVersion": "v24.14.1",
+    "platform": "win32",
+    "arch": "x64",
+    "memoryUsage": {
+      "rss": 53719040,
+      "heapTotal": 8204288,
+      "heapUsed": 5955176,
+      "external": 2275444,
+      "arrayBuffers": 55761
+    }
+  },
+  "metricsSummary": {
+    "queryAccuracyRate": 51.85,
+    "overallQueryPrecision": 58.33,
+    "overallQueryRecall": 82.35,
+    "overallQueryF1": 68.29,
+    "avgQueryLatencyMs": 0.118,
+    "anomalySensitivityRate": 100,
+    "avgAnomalyLatencyMs": 0.218,
+    "graphResolutionAccuracy": 92.31,
+    "avgGraphLatencyMs": 0.076,
+    "hashIntegrityRate": 100,
+    "avgHashLatencyMs": 0.128
+  },
+  "queryEvaluationDetails": [
+    {
+      "scenario": "Case CryptShepherd: Cyber Extortion Campaign",
+      "query": "Find extortion messages containing payment instructions or crypto addresses.",
+      "latencyMs": 0.5987000000000009,
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1
+    },
+    {
+      "scenario": "Case CryptShepherd: Cyber Extortion Campaign",
+      "query": "Analyze location patterns of Marcus and Elena around 12:00 PM.",
+      "latencyMs": 0.34489999999999554,
+      "tp": 1,
+      "fp": 1,
+      "fn": 1,
+      "precision": 0.5,
+      "recall": 0.5,
+      "f1": 0.5
+    },
+    {
+      "scenario": "Case CryptShepherd: Cyber Extortion Campaign",
+      "query": "Identify communication gaps or device airplane mode events for Marcus Vance.",
+      "latencyMs": 0.10359999999999303,
+      "tp": 1,
+      "fp": 1,
+      "fn": 0,
+      "precision": 0.5,
+      "recall": 1,
+      "f1": 0.6666666666666666
+    },
+    {
+      "scenario": "Case CryptShepherd: Cyber Extortion Campaign",
+      "query": "Find all contacts and chat logs associated with RedRaven alias.",
+      "latencyMs": 0.07140000000000413,
+      "tp": 1,
+      "fp": 2,
+      "fn": 0,
+      "precision": 0.3333333333333333,
+      "recall": 1,
+      "f1": 0.5
+    },
+    {
+      "scenario": "Case ProjectAegis: IP & Source Code Theft",
+      "query": "Show files transferred by Elena to the competitor.",
+      "latencyMs": 0.047800000000002285,
+      "tp": 1,
+      "fp": 1,
+      "fn": 0,
+      "precision": 0.5,
+      "recall": 1,
+      "f1": 0.6666666666666666
+    },
+    {
+      "scenario": "Case ProjectAegis: IP & Source Code Theft",
+      "query": "Search for instructions to wipe logs or delete chat history.",
+      "latencyMs": 0.04520000000000124,
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1
+    },
+    {
+      "scenario": "Case ProjectAegis: IP & Source Code Theft",
+      "query": "Check location logs for Elena Kovalenko's off-work movements.",
+      "latencyMs": 0.05360000000000298,
+      "tp": 1,
+      "fp": 1,
+      "fn": 0,
+      "precision": 0.5,
+      "recall": 1,
+      "f1": 0.6666666666666666
+    },
+    {
+      "scenario": "Case BlueLotus: Narcotics Coordination",
+      "query": "Search for drop instructions or locations at the docks.",
+      "latencyMs": 0.05120000000000147,
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1
+    },
+    {
+      "scenario": "Case BlueLotus: Narcotics Coordination",
+      "query": "Identify references to delivery vehicles, couriers, or 'wheels'.",
+      "latencyMs": 0.03920000000000101,
+      "tp": 1,
+      "fp": 0,
+      "fn": 1,
+      "precision": 1,
+      "recall": 0.5,
+      "f1": 0.6666666666666666
+    },
+    {
+      "scenario": "Case BlueLotus: Narcotics Coordination",
+      "query": "Show calls between Jake Flint and Tommy Vance.",
+      "latencyMs": 0.053300000000000125,
+      "tp": 1,
+      "fp": 2,
+      "fn": 0,
+      "precision": 0.3333333333333333,
+      "recall": 1,
+      "f1": 0.5
+    },
+    {
+      "scenario": "Case PhishHook: Identity Theft Ring",
+      "query": "Identify phishing links or fake domains sent to victims.",
+      "latencyMs": 0.04579999999999984,
+      "tp": 0,
+      "fp": 0,
+      "fn": 1,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0
+    },
+    {
+      "scenario": "Case PhishHook: Identity Theft Ring",
+      "query": "Identify SIM swap instructions and carrier insider activity.",
+      "latencyMs": 0.054000000000002046,
+      "tp": 1,
+      "fp": 1,
+      "fn": 0,
+      "precision": 0.5,
+      "recall": 1,
+      "f1": 0.6666666666666666
+    },
+    {
+      "scenario": "Case PhishHook: Identity Theft Ring",
+      "query": "Trace Ryan Cross's browser activity and banking portal logins.",
+      "latencyMs": 0.026399999999995316,
+      "tp": 1,
+      "fp": 1,
+      "fn": 0,
+      "precision": 0.5,
+      "recall": 1,
+      "f1": 0.6666666666666666
+    }
+  ],
+  "hashEvaluationResults": [
+    {
+      "sampleIndex": 1,
+      "sizeBytes": 32,
+      "computedSha256": "3ce376b544943a0b3ce8239e48cb58678c39c2475d38201c0efeccf8a2fd3407",
+      "verifiedMatch": true,
+      "latencyMs": 0.49680000000000035
+    },
+    {
+      "sampleIndex": 2,
+      "sizeBytes": 27,
+      "computedSha256": "3ef538fd8445dd93a32bc01176c1a220f9c36c4a4f4fd2aeb14ae57bea24e534",
+      "verifiedMatch": true,
+      "latencyMs": 0.005200000000002092
+    },
+    {
+      "sampleIndex": 3,
+      "sizeBytes": 45,
+      "computedSha256": "40b0682c6065c127248d522676467b522177621d19fd62fda59dcd4aa8e5ce93",
+      "verifiedMatch": true,
+      "latencyMs": 0.005900000000004013
+    },
+    {
+      "sampleIndex": 4,
+      "sizeBytes": 55,
+      "computedSha256": "3bc7afb1d2bd642173f4d8870783b85646ec0cdc761fe37bd9e8ea050993894f",
+      "verifiedMatch": true,
+      "latencyMs": 0.0045000000000001705
+    }
+  ]
+}

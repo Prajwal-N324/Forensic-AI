@@ -181,13 +181,13 @@ export class UfdrNormalizer {
   }
 
   _normalizeExtractionInfo(root, sourceFileName, reportSource) {
-    const ext = root.extraction || root.extraction_info || root.metadata || {};
+    const ext = root.extraction || root.extraction_info || root.extraction_metadata || root.metadata || {};
     return {
       tool: safeString(ext.tool || root.tool, "Cellebrite UFED / Physical Analyzer"),
       version: safeString(ext.version || root.version, "8.x / Reader"),
       acquisitionType: safeString(ext.acquisition_type || ext.type || root.acquisition_type, "Physical / Advanced Logical"),
       operator: safeString(ext.operator || ext.examiner || root.operator || root.investigator, "Lead Forensic Investigator"),
-      extractionDate: normalizeTimestamp(ext.timestamp || ext.extraction_date || root.timestamp || root.dateCreated),
+      extractionDate: normalizeTimestamp(ext.timestamp || ext.extraction_date || ext.acquisition_date || root.timestamp || root.dateCreated || root.acquisition_date),
       sourceFileName,
       reportSource
     };
@@ -270,7 +270,9 @@ export class UfdrNormalizer {
       const duration = Number(call.duration || call.duration_seconds || 0);
       const caller = safeString(call.caller || call.from || call.number || "Unknown");
       const receiver = safeString(call.receiver || call.to || "Device User");
-      const contactName = safeString(call.contact_name || call.name || call.party);
+      const caller_name = safeString(call.caller_name || call.callerName);
+      const receiver_name = safeString(call.receiver_name || call.receiverName);
+      const contactName = safeString(call.contact_name || call.name || call.party || caller_name || receiver_name);
       const callType = safeString(call.call_type || call.service || "Cellular Voice");
       const sourceApp = safeString(call.app || call.application || "Phone");
       const deleted = Boolean(call["@_deleted"] === "true" || call.deleted === true || call.deleted === "true");
@@ -283,6 +285,8 @@ export class UfdrNormalizer {
         caller,
         receiver,
         contactName,
+        caller_name,
+        receiver_name,
         callType,
         sourceApp,
         deleted,
@@ -317,6 +321,8 @@ export class UfdrNormalizer {
       const timestamp = normalizeTimestamp(msg.timestamp || msg.time || msg.date);
       const sender = safeString(msg.sender || msg.from || msg.author || "Unknown");
       const recipient = safeString(msg.recipient || msg.to || "Device User");
+      const sender_number = safeString(msg.sender_number || msg.senderNumber || msg.from_number);
+      const recipient_number = safeString(msg.recipient_number || msg.recipientNumber || msg.to_number);
       const body = safeString(msg.body || msg.text || msg.content || msg.message, "");
       const sourceApp = safeString(msg.app || msg.application || msg.service || msg.channel || "SMS");
       const direction = safeString(msg.direction || (msg.is_outgoing ? "Outgoing" : "Incoming"));
@@ -342,6 +348,8 @@ export class UfdrNormalizer {
         timestamp,
         sender,
         recipient,
+        sender_number,
+        recipient_number,
         participants,
         body,
         threadId,

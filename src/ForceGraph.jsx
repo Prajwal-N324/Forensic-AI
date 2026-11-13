@@ -10,8 +10,21 @@ import { Info } from "lucide-react";
 
 // Helper to determine node type, color, labelType, and icon based on entity data
 function getNodeMeta(node) {
-  const id = node.id.toLowerCase();
+  const id = (node.id || "").toLowerCase();
   const type = node.type ? node.type.toLowerCase() : "";
+  const role = node.role ? node.role.toLowerCase() : "";
+
+  // Check for contact / phone number or email identifier
+  const isPhoneNumber = /^(\+|00)?[0-9\-\s\(\)]{6,20}$/.test((node.id || "").trim());
+  const isEmail = (node.id || "").includes("@");
+  if (type === "contact" || type === "phone" || role.includes("contact") || isPhoneNumber || isEmail) {
+    return {
+      color: "#06b6d4",
+      labelType: "CONTACT",
+      role: node.role || (isPhoneNumber ? "Phone Contact" : "Contact"),
+      icon: isEmail ? "✉️" : "📞"
+    };
+  }
 
   if (id.includes("server") || id.includes("db") || id.includes("database") || id.includes("aegis") || id.includes("finance") || id.includes("hr")) {
     return {
@@ -20,7 +33,7 @@ function getNodeMeta(node) {
       role: id.includes("finance") ? "Finance DB" : "DB Server",
       icon: "🖥️"
     };
-  } else if (id.includes("usb") || id.includes("device") || id.includes("phone")) {
+  } else if (id.includes("usb") || id.includes("device") || (id.includes("phone") && !isPhoneNumber)) {
     return {
       color: "#3b82f6",
       labelType: "DEVICE",
@@ -34,18 +47,18 @@ function getNodeMeta(node) {
       role: "External IP",
       icon: "🌐"
     };
-  } else if (type === "suspect" || id.includes("vance") || id.includes("ethan") || id.includes("s-1") || id.includes("s-3")) {
+  } else if (type === "suspect" || role.includes("suspect") || role.includes("primary") || id.includes("vance") || id.includes("ethan") || id.includes("s-1") || id.includes("s-3")) {
     return {
       color: "#f43f5e",
       labelType: "SUSPECT",
-      role: "Suspect",
+      role: node.role || "Suspect",
       icon: "🕵️"
     };
-  } else if (type === "flagged" || id.includes("wei") || id.includes("burner")) {
+  } else if (type === "flagged" || role.includes("flagged") || id.includes("wei") || id.includes("burner")) {
     return {
       color: "#f59e0b",
       labelType: "FLAGGED",
-      role: "Flagged Node",
+      role: node.role || "Flagged Node",
       icon: "⚠️"
     };
   }
@@ -54,7 +67,7 @@ function getNodeMeta(node) {
   return {
     color: "#a855f7",
     labelType: "ASSOCIATE",
-    role: "Associate",
+    role: node.role || "Associate",
     icon: "👤"
   };
 }
@@ -64,27 +77,32 @@ function getNodeRadius(node) {
   const meta = getNodeMeta(node);
   switch (meta.labelType) {
     case "ASSET":
-      return 80;
-    case "DEVICE":
-      return 130;
-    case "EXTERNAL":
-      return 180;
+      return 70;
     case "SUSPECT":
-      return 220;
+      return 115;
+    case "ASSOCIATE":
+      return 175;
+    case "CONTACT":
+    case "DEVICE":
+      return 235;
+    case "EXTERNAL":
+      return 275;
     case "FLAGGED":
-      return 260;
+      return 295;
     default:
-      return 150;
+      return 175;
   }
 }
 
 // Maps dataset link types onto standard interaction colors & names
 function getLinkMeta(type) {
   const t = type ? type.toLowerCase() : "";
-  if (t.includes("call") || t.includes("voice")) {
+  if (t.includes("contact") || t.includes("identity") || t.includes("owner") || t.includes("number") || t.includes("phone")) {
+    return { color: "#06b6d4", name: "Contact / Identity" };
+  } else if (t.includes("call") || t.includes("voice")) {
     return { color: "#3b82f6", name: "Call" };
-  } else if (t.includes("whatsapp") || t.includes("chat") || t.includes("signal") || t.includes("burner") || t.includes("message") || t.includes("coordination")) {
-    return { color: "#10b981", name: "WhatsApp" };
+  } else if (t.includes("whatsapp") || t.includes("chat") || t.includes("signal") || t.includes("burner") || t.includes("message") || t.includes("coordination") || t.includes("sms")) {
+    return { color: "#10b981", name: "WhatsApp / Chat" };
   } else if (t.includes("email") || t.includes("mail")) {
     return { color: "#a855f7", name: "Email" };
   } else if (t.includes("file") || t.includes("transfer") || t.includes("data") || t.includes("extortion")) {
@@ -99,7 +117,7 @@ export default function ForceGraph({
   graphData, 
   onNodeSelect, 
   selectedNodeId,
-  timeRange = "Last 30 Days",
+  timeRange = "All Time",
   viewMode = "All Interactions",
   riskFilter = "All Risks",
   entityFilter = [],
@@ -135,18 +153,30 @@ export default function ForceGraph({
     svg.selectAll("*").remove();
 
     // 1. FILTER NODES & LINKS CLIENT-SIDE
-    let filteredNodes = graphData.nodes.map(n => ({ ...n }));
-    let filteredLinks = graphData.links.map(l => ({ ...l }));
+    let filteredNodes = (graphData.nodes || []).map(n => ({ ...n }));
+    // Normalize source & target to plain string IDs to prevent D3 object reference mutations
+    let filteredLinks = (graphData.links || []).map(l => ({
+      ...l,
+      source: typeof l.source === "object" && l.source ? l.source.id : l.source,
+      target: typeof l.target === "object" && l.target ? l.target.id : l.target,
+    }));
 
     // A. Filter by dynamic Time Range or Brushed Range Selection
-    if (activeCase && activeCase.timeline && activeCase.timeline.length > 0) {
-      const timestamps = activeCase.timeline.map(t => new Date(t.timestamp).getTime()).filter(t => !isNaN(t));
+    const hasTimeline = activeCase && activeCase.timeline && activeCase.timeline.length > 0;
+    const isBrushed = Boolean(brushedRange && brushedRange[0] && brushedRange[1]);
+    const isTimeFiltered = isBrushed || (timeRange && timeRange !== "All Time" && timeRange !== "All Interactions" && timeRange !== "Custom range");
+
+    if (hasTimeline && isTimeFiltered) {
+      // Find communication events to base maxTime on
+      const commEvents = activeCase.timeline.filter(t => t.type === "chat" || t.type === "call" || t.type === "message");
+      const refEvents = commEvents.length > 0 ? commEvents : activeCase.timeline;
+      const timestamps = refEvents.map(t => new Date(t.timestamp).getTime()).filter(t => !isNaN(t));
       const maxTime = timestamps.length > 0 ? Math.max(...timestamps) : Date.now();
       
       let cutoffTime = 0;
       let rangeEnd = maxTime;
 
-      if (brushedRange && brushedRange[0] && brushedRange[1]) {
+      if (isBrushed) {
         cutoffTime = new Date(brushedRange[0]).getTime();
         rangeEnd = new Date(brushedRange[1]).getTime();
       } else {
@@ -159,7 +189,7 @@ export default function ForceGraph({
         }
       }
 
-      if (cutoffTime > 0 || (brushedRange && brushedRange[0])) {
+      if (cutoffTime > 0 || isBrushed) {
         // Find communication events that fall within this window
         const validEvents = activeCase.timeline.filter(t => {
           const tTime = new Date(t.timestamp).getTime();
@@ -167,7 +197,6 @@ export default function ForceGraph({
         });
 
         // Compute dynamic link weights (value) based on events in time range
-        // Create an interaction counter for each link pair
         const pairKeyCounts = {};
         validEvents.forEach(e => {
           if (e.actor && e.recipient && e.recipient !== "None") {
@@ -180,8 +209,16 @@ export default function ForceGraph({
 
         // Update link values
         filteredLinks = filteredLinks.map(l => {
-          const directKey = `${l.source}::${l.target}`;
-          const reverseKey = `${l.target}::${l.source}`;
+          const sId = typeof l.source === "object" ? l.source.id : l.source;
+          const tId = typeof l.target === "object" ? l.target.id : l.target;
+          
+          // Contact / identity connections persist regardless of temporal filter
+          if (l.type && l.type.toLowerCase().includes("contact")) {
+            return { ...l, value: l.value || 1 };
+          }
+
+          const directKey = `${sId}::${tId}`;
+          const reverseKey = `${tId}::${sId}`;
           const newValue = pairKeyCounts[directKey] || pairKeyCounts[reverseKey] || 0;
           return { ...l, value: newValue };
         });
@@ -199,7 +236,7 @@ export default function ForceGraph({
 
         filteredNodes = filteredNodes.map(n => ({
           ...n,
-          count: nodeEventCounts[n.id] || 0
+          count: nodeEventCounts[n.id] !== undefined ? nodeEventCounts[n.id] : n.count
         }));
       }
     }
@@ -208,11 +245,19 @@ export default function ForceGraph({
     if (viewMode === "High Risk Only" || riskFilter === "High Risk") {
       filteredNodes = filteredNodes.filter(n => n.type === "suspect" || n.type === "flagged");
       const validNodeIds = new Set(filteredNodes.map(n => n.id));
-      filteredLinks = filteredLinks.filter(l => validNodeIds.has(l.source) && validNodeIds.has(l.target));
+      filteredLinks = filteredLinks.filter(l => {
+        const s = typeof l.source === "object" ? l.source.id : l.source;
+        const t = typeof l.target === "object" ? l.target.id : l.target;
+        return validNodeIds.has(s) && validNodeIds.has(t);
+      });
     } else if (riskFilter === "Flagged Only") {
       filteredNodes = filteredNodes.filter(n => n.type === "flagged");
       const validNodeIds = new Set(filteredNodes.map(n => n.id));
-      filteredLinks = filteredLinks.filter(l => validNodeIds.has(l.source) && validNodeIds.has(l.target));
+      filteredLinks = filteredLinks.filter(l => {
+        const s = typeof l.source === "object" ? l.source.id : l.source;
+        const t = typeof l.target === "object" ? l.target.id : l.target;
+        return validNodeIds.has(s) && validNodeIds.has(t);
+      });
     }
 
     // C. Filter by Entity Subtype/Filter (Multiselect checklist)
@@ -222,26 +267,28 @@ export default function ForceGraph({
         return entityFilter.includes(meta.labelType);
       });
       const validNodeIds = new Set(filteredNodes.map(n => n.id));
-      filteredLinks = filteredLinks.filter(l => validNodeIds.has(l.source) && validNodeIds.has(l.target));
+      filteredLinks = filteredLinks.filter(l => {
+        const s = typeof l.source === "object" ? l.source.id : l.source;
+        const t = typeof l.target === "object" ? l.target.id : l.target;
+        return validNodeIds.has(s) && validNodeIds.has(t);
+      });
     }
 
     // D. Filter by Relationship Strength Threshold (link value)
     if (strengthThreshold > 0) {
-      filteredLinks = filteredLinks.filter(l => l.value >= strengthThreshold);
-      // Keep only nodes that have at least one link after strength filter, or are suspect/flagged
+      filteredLinks = filteredLinks.filter(l => l.value >= strengthThreshold || (l.type && l.type.toLowerCase().includes("contact")));
       const connectedNodeIds = new Set();
       filteredLinks.forEach(l => {
-        connectedNodeIds.add(l.source);
-        connectedNodeIds.add(l.target);
+        connectedNodeIds.add(typeof l.source === "object" ? l.source.id : l.source);
+        connectedNodeIds.add(typeof l.target === "object" ? l.target.id : l.target);
       });
       filteredNodes = filteredNodes.filter(n => connectedNodeIds.has(n.id) || n.type === "suspect" || n.type === "flagged");
     }
 
-    // Ensure links with <= 0 value are hidden
-    filteredLinks = filteredLinks.filter(l => l.value > 0);
+    // Ensure active links or contact links are preserved
+    filteredLinks = filteredLinks.filter(l => l.value > 0 || (l.type && l.type.toLowerCase().includes("contact")));
 
     const defs = svg.append("defs");
-
 
     // Glow halos
     const addGlow = (id, deviation) => {
@@ -263,15 +310,15 @@ export default function ForceGraph({
       .style("pointer-events", "all")
       .on("click", () => onNodeSelect && onNodeSelect(null));
 
-    // Concentric Dashed Radar Rings
-    const rings = [70, 130, 200, 280];
+    // Concentric Dashed Radar Rings corresponding to orbits
+    const rings = [70, 115, 175, 235, 295];
     rings.forEach(radius => {
       g.append("circle")
         .attr("cx", width / 2)
         .attr("cy", height / 2)
         .attr("r", radius)
         .attr("fill", "none")
-        .attr("stroke", "rgba(255,255,255,0.03)")
+        .attr("stroke", "rgba(255,255,255,0.035)")
         .attr("stroke-width", 1)
         .attr("stroke-dasharray", "4,6");
     });
@@ -281,13 +328,16 @@ export default function ForceGraph({
       .on("zoom", (event) => g.attr("transform", event.transform));
     svg.call(zoomBehavior);
 
-    // Forces setup
+    // Forces setup - link distances pull contacts tightly to their suspects
     const simulation = d3.forceSimulation(filteredNodes)
-      .force("radial", d3.forceRadial(d => getNodeRadius(d), width / 2, height / 2).strength(0.5))
-      .force("link", d3.forceLink(filteredLinks).id(d => d.id).distance(150))
-      .force("charge", d3.forceManyBody().strength(-400))
+      .force("radial", d3.forceRadial(d => getNodeRadius(d), width / 2, height / 2).strength(0.45))
+      .force("link", d3.forceLink(filteredLinks).id(d => d.id).distance(d => {
+        if (d.type && d.type.toLowerCase().includes("contact")) return 90;
+        return 160;
+      }))
+      .force("charge", d3.forceManyBody().strength(-360))
       .force("center", d3.forceCenter(width / 2, height / 2))
-      .force("collision", d3.forceCollide().radius(60));
+      .force("collision", d3.forceCollide().radius(48));
 
     // Render links
     const linkGroup = g.append("g").attr("class", "links");
@@ -297,16 +347,17 @@ export default function ForceGraph({
 
     const linkLines = linkElements.append("line")
       .attr("stroke", d => getLinkMeta(d.type).color)
-      .attr("stroke-width", 1.8)
+      .attr("stroke-width", d => d.type && d.type.toLowerCase().includes("contact") ? 1.6 : 1.8)
+      .attr("stroke-dasharray", d => d.type && d.type.toLowerCase().includes("contact") ? "3,3" : null)
       .attr("filter", "url(#linkGlow)")
-      .style("opacity", 0.65);
+      .style("opacity", d => d.type && d.type.toLowerCase().includes("contact") ? 0.8 : 0.65);
 
     // Numbered link badges centered along lines
     const linkBadges = linkElements.append("g")
       .style("cursor", "default");
 
     linkBadges.append("rect")
-      .attr("width", 22)
+      .attr("width", d => d.type && d.type.toLowerCase().includes("contact") ? 28 : 22)
       .attr("height", 14)
       .attr("rx", 3)
       .attr("fill", "#0a0f1a")
@@ -316,7 +367,7 @@ export default function ForceGraph({
 
     linkBadges.append("text")
       .attr("fill", d => getLinkMeta(d.type).color)
-      .attr("font-size", "8.5px")
+      .attr("font-size", d => d.type && d.type.toLowerCase().includes("contact") ? "7.5px" : "8.5px")
       .attr("font-weight", 800)
       .attr("font-family", "var(--font-mono, monospace)")
       .attr("text-anchor", "middle")
@@ -400,18 +451,24 @@ export default function ForceGraph({
         .attr("transform", d => {
           const cx = (d.source.x + d.target.x) / 2;
           const cy = (d.source.y + d.target.y) / 2;
-          return `translate(${cx - 11}, ${cy - 7})`;
+          const badgeWidth = d.type && d.type.toLowerCase().includes("contact") ? 28 : 22;
+          return `translate(${cx - badgeWidth / 2}, ${cy - 7})`;
         });
 
       linkBadges.select("text")
-        .text(d => d.value)
-        .attr("dx", 11);
+        .text(d => {
+          if (d.type && d.type.toLowerCase().includes("contact")) {
+            return d.value > 1 ? d.value : "TEL";
+          }
+          return d.value;
+        })
+        .attr("dx", d => (d.type && d.type.toLowerCase().includes("contact") ? 14 : 11));
 
       nodeElements.attr("transform", d => `translate(${d.x}, ${d.y})`);
     });
 
     return () => simulation.stop();
-  }, [graphData, dimensions, selectedNodeId, viewMode, riskFilter, entityFilter, strengthThreshold]);
+  }, [graphData, dimensions, selectedNodeId, viewMode, riskFilter, entityFilter, strengthThreshold, timeRange, brushedRange]);
 
   return (
     <div ref={containerRef} style={{ width: "100%", height: "100%", minHeight: "500px", display: "flex", flexDirection: "column", position: "relative", backgroundColor: "#070c16", borderRadius: "8px", border: "1px solid var(--border-color)", padding: "1rem" }}>
@@ -440,8 +497,9 @@ export default function ForceGraph({
         <div style={{ display: "flex", alignItems: "center", gap: "6px", borderBottom: "1px solid rgba(255,255,255,0.06)", paddingBottom: "0.3rem", marginBottom: "0.2rem", fontWeight: 700, color: "#fff" }}>
           <span>Interaction Map Legend</span>
         </div>
+        <span style={{ display: "flex", alignItems: "center", gap: "6px" }}><span style={{ width: 12, height: 2, background: "#06b6d4", display: "inline-block" }} /> Contact / Identity</span>
         <span style={{ display: "flex", alignItems: "center", gap: "6px" }}><span style={{ width: 12, height: 2, background: "#3b82f6", display: "inline-block" }} /> Call</span>
-        <span style={{ display: "flex", alignItems: "center", gap: "6px" }}><span style={{ width: 12, height: 2, background: "#10b981", display: "inline-block" }} /> WhatsApp</span>
+        <span style={{ display: "flex", alignItems: "center", gap: "6px" }}><span style={{ width: 12, height: 2, background: "#10b981", display: "inline-block" }} /> WhatsApp / Chat</span>
         <span style={{ display: "flex", alignItems: "center", gap: "6px" }}><span style={{ width: 12, height: 2, background: "#a855f7", display: "inline-block" }} /> Email</span>
         <span style={{ display: "flex", alignItems: "center", gap: "6px" }}><span style={{ width: 12, height: 2, background: "#f97316", display: "inline-block" }} /> File Transfer</span>
         <span style={{ display: "flex", alignItems: "center", gap: "6px" }}><span style={{ width: 12, height: 2, background: "#ef4444", display: "inline-block" }} /> Suspicious</span>

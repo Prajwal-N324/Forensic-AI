@@ -86,7 +86,7 @@ function App() {
 
   // Correlation Graph State
   const [selectedNode, setSelectedNode] = useState(null);
-  const [graphTimeRange, setGraphTimeRange] = useState("Last 30 Days");
+  const [graphTimeRange, setGraphTimeRange] = useState("All Time");
   const [graphViewMode, setGraphViewMode] = useState("All Interactions");
   const [graphRiskFilter, setGraphRiskFilter] = useState("All Risks");
   const [graphEntityFilter, setGraphEntityFilter] = useState([]); // Multiselect array
@@ -1152,7 +1152,7 @@ function App() {
                     <div className="ai-model-stat-card">
                       <div className="ai-model-stat-header">
                         <span className="ai-model-stat-dot" style={{ background: "var(--accent-purple, #a855f7)" }} />
-                        <strong>Llama 3.3 70B</strong>
+                        <strong>{aiModelsStatus.groqChat.model}</strong>
                       </div>
                       <span className="ai-model-stat-role">AI Chatbot (Groq)</span>
                       <div className="ai-model-stat-specs">
@@ -1163,7 +1163,7 @@ function App() {
                     <div className="ai-model-stat-card">
                       <div className="ai-model-stat-header">
                         <span className="ai-model-stat-dot" style={{ background: "var(--accent-amber)" }} />
-                        <strong>Llama 3.1 8B</strong>
+                        <strong>{aiModelsStatus.groqGuide.model}</strong>
                       </div>
                       <span className="ai-model-stat-role">Screen Guidance (Groq)</span>
                       <div className="ai-model-stat-specs">
@@ -1962,6 +1962,7 @@ function App() {
                     onChange={(e) => setGraphTimeRange(e.target.value)} 
                     style={{ padding: "0.3rem 0.6rem", fontSize: "0.8rem", background: "var(--bg-primary)", border: "1px solid var(--border-color)", color: "#fff", borderRadius: "4px" }}
                   >
+                    <option>All Time</option>
                     <option>Last 24 Hours</option>
                     <option>Last 7 Days</option>
                     <option>Last 30 Days</option>
@@ -1995,6 +1996,7 @@ function App() {
                     style={{ padding: "0.3rem 0.6rem", fontSize: "0.8rem", background: "var(--bg-primary)", border: "1px solid var(--border-color)", color: "#fff", borderRadius: "4px", minHeight: "38px" }}
                   >
                     <option value="SUSPECT">Suspects 🕵️</option>
+                    <option value="CONTACT">Contacts 📞</option>
                     <option value="FLAGGED">Flagged ⚠️</option>
                     <option value="DEVICE">Devices 📱</option>
                     <option value="ASSET">Assets 🖥️</option>
@@ -2023,7 +2025,7 @@ function App() {
                   className="auth-btn" 
                   style={{ height: "fit-content", padding: "0.4rem 0.8rem", fontSize: "0.75rem", alignSelf: "flex-end", marginTop: "auto" }}
                   onClick={() => {
-                    setGraphTimeRange("Last 30 Days");
+                    setGraphTimeRange("All Time");
                     setGraphRiskFilter("All Risks");
                     setGraphEntityFilter([]);
                     setGraphStrengthThreshold(0);
@@ -2066,7 +2068,11 @@ function App() {
                     <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem", fontSize: "0.85rem" }}>
                       <p><span style={{ color: "var(--text-secondary)" }}>Entity:</span> <strong>{selectedNode.id}</strong></p>
                       <p><span style={{ color: "var(--text-secondary)" }}>Risk Profile:</span> <span className={`severity-pill ${selectedNode.type === 'flagged' ? 'High' : 'Low'}`} style={{ padding: "0.1rem 0.3rem" }}>{selectedNode.type.toUpperCase()}</span></p>
-                      <p><span style={{ color: "var(--text-secondary)" }}>Direct Contacts:</span> {activeCase.graph.links.filter(l => (l.source === selectedNode.id || l.target === selectedNode.id) && l.value > 0).length}</p>
+                      <p><span style={{ color: "var(--text-secondary)" }}>Direct Contacts:</span> {activeCase.graph.links.filter(l => {
+                        const s = typeof l.source === 'object' ? l.source.id : l.source;
+                        const t = typeof l.target === 'object' ? l.target.id : l.target;
+                        return (s === selectedNode.id || t === selectedNode.id) && (l.value > 0 || (l.type && l.type.toLowerCase().includes('contact')));
+                      }).length}</p>
                       <p><span style={{ color: "var(--text-secondary)" }}>Shared Communications:</span> {selectedNode.count} events</p>
                     </div>
 
@@ -2498,7 +2504,7 @@ function App() {
           <button 
             className={`ai-chat-toggle ${chatOpen ? "open" : ""}`}
             onClick={() => setChatOpen(!chatOpen)}
-            title="ForensicAI Assistant (Llama 3.3 70B)"
+            title={`ForensicAI Assistant (${aiModelsStatus.groqChat.model})`}
           >
             {chatOpen ? <X size={20} /> : <Bot size={20} />}
           </button>
@@ -2511,7 +2517,7 @@ function App() {
                   <Bot size={16} />
                   <span style={{ fontWeight: 700 }}>ForensicAI Assistant</span>
                 </div>
-                <span className="ai-model-tag">Llama 3.3 70B</span>
+                <span className="ai-model-tag">{aiModelsStatus.groqChat.model}</span>
               </div>
 
               <div className="ai-chatbox-messages">

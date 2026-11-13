@@ -249,6 +249,7 @@ export async function runRealTimeBenchmark() {
     { data: Buffer.from("WhatsApp msg store db: 2026-05-15 11:45:00 Marcus Vance"), expected: "" }
   ];
 
+  const hashEvaluationResults = [];
   let hashChecksTotal = hashTestPayloads.length;
   let hashChecksPassed = 0;
   let hashLatencyTotal = 0;
@@ -257,13 +258,22 @@ export async function runRealTimeBenchmark() {
     const t0 = performance.now();
     const hash = calculateSha256(item.data);
     const t1 = performance.now();
-    hashLatencyTotal += (t1 - t0);
+    const latency = t1 - t0;
+    hashLatencyTotal += latency;
 
     // Re-verify determinism and 256-bit entropy
     const verifyHash = crypto.createHash("sha256").update(item.data).digest("hex");
-    if (hash === verifyHash && hash.length === 64) {
+    const passed = (hash === verifyHash && hash.length === 64);
+    if (passed) {
       hashChecksPassed++;
     }
+    hashEvaluationResults.push({
+      sampleIndex: idx + 1,
+      sizeBytes: item.data.length,
+      computedSha256: hash,
+      verifiedMatch: passed,
+      latencyMs: latency
+    });
   });
 
   const hashIntegrityRate = (hashChecksPassed / hashChecksTotal) * 100;
@@ -605,8 +615,43 @@ npm run benchmark
   const outputPath = path.resolve("MODELS_AND_ALGORITHMS.md");
   fs.writeFileSync(outputPath, markdownContent, "utf8");
 
+  // Save machine-readable JSON evaluation data
+  const jsonReport = {
+    timestamp: new Date().toISOString(),
+    benchmarkDurationMs: totalBenchmarkDuration,
+    environment: {
+      nodeVersion: process.version,
+      platform: process.platform,
+      arch: process.arch,
+      memoryUsage: process.memoryUsage()
+    },
+    metricsSummary: {
+      queryAccuracyRate: Number(queryAccuracyRate.toFixed(2)),
+      overallQueryPrecision: Number((overallQueryPrecision * 100).toFixed(2)),
+      overallQueryRecall: Number((overallQueryRecall * 100).toFixed(2)),
+      overallQueryF1: Number((overallQueryF1 * 100).toFixed(2)),
+      avgQueryLatencyMs: Number(avgQueryLatencyMs.toFixed(3)),
+      anomalySensitivityRate: Number(anomalySensitivityRate.toFixed(2)),
+      avgAnomalyLatencyMs: Number(avgAnomalyLatencyMs.toFixed(3)),
+      graphResolutionAccuracy: Number(graphResolutionAccuracy.toFixed(2)),
+      avgGraphLatencyMs: Number(avgGraphLatencyMs.toFixed(3)),
+      hashIntegrityRate: Number(hashIntegrityRate.toFixed(2)),
+      avgHashLatencyMs: Number(avgHashLatencyMs.toFixed(3))
+    },
+    queryEvaluationDetails,
+    hashEvaluationResults
+  };
+
+  const jsonOutputPath = path.resolve("benchmark_results.json");
+  const publicJsonPath = path.resolve("public", "benchmark_results.json");
+  fs.writeFileSync(jsonOutputPath, JSON.stringify(jsonReport, null, 2), "utf8");
+  if (fs.existsSync(path.resolve("public"))) {
+    fs.writeFileSync(publicJsonPath, JSON.stringify(jsonReport, null, 2), "utf8");
+  }
+
   console.log(`\n[✓] Real-time benchmark completed in ${totalBenchmarkDuration.toFixed(2)}ms.`);
   console.log(`[✓] Output generated at: ${outputPath}`);
+  console.log(`[✓] JSON report generated at: ${jsonOutputPath}`);
 
   return {
     totalBenchmarkDuration,
@@ -618,7 +663,8 @@ npm run benchmark
     graphResolutionAccuracy,
     hashIntegrityRate,
     modelsCount: modelsArchitecture.length,
-    outputPath
+    outputPath,
+    jsonOutputPath
   };
 }
 

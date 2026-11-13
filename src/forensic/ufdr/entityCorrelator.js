@@ -35,6 +35,17 @@ export function correlateEntities(forensicCase) {
     return entityMap.get(cleanKey);
   }
 
+  // Fast lookup from phone numbers to contact names
+  const phoneToContactName = new Map();
+  (forensicCase.contacts || []).forEach(contact => {
+    if (contact.name) {
+      (contact.phoneNumbers || []).forEach(p => {
+        if (p) phoneToContactName.set(String(p).trim(), contact.name);
+      });
+      if (contact.phone) phoneToContactName.set(String(contact.phone).trim(), contact.name);
+    }
+  });
+
   // 1. Seed with Extracted Contacts
   (forensicCase.contacts || []).forEach(contact => {
     const primaryKey = contact.name || contact.phoneNumbers[0] || contact.emailAddresses[0];
@@ -57,18 +68,22 @@ export function correlateEntities(forensicCase) {
   // 2. Correlate with Messages (Track volume & identify high-frequency communicators)
   (forensicCase.messages || []).forEach(msg => {
     if (msg.sender && msg.sender !== "Device User" && msg.sender !== "Unknown") {
-      const entity = getOrCreateEntity(msg.sender, msg.sender, "Message Sender");
+      const resolvedSender = phoneToContactName.get(msg.sender.trim()) || msg.sender;
+      const entity = getOrCreateEntity(resolvedSender, resolvedSender, "Message Sender");
       if (entity) {
         entity.interactionCount++;
         entity.identifiers.add(msg.sender);
+        if (msg.sender_number) entity.identifiers.add(msg.sender_number);
         if (msg.deleted) entity.riskLevel = "Suspicious";
       }
     }
     if (msg.recipient && msg.recipient !== "Device User" && msg.recipient !== "Unknown") {
-      const entity = getOrCreateEntity(msg.recipient, msg.recipient, "Message Recipient");
+      const resolvedRecipient = phoneToContactName.get(msg.recipient.trim()) || msg.recipient;
+      const entity = getOrCreateEntity(resolvedRecipient, resolvedRecipient, "Message Recipient");
       if (entity) {
         entity.interactionCount++;
         entity.identifiers.add(msg.recipient);
+        if (msg.recipient_number) entity.identifiers.add(msg.recipient_number);
       }
     }
   });
@@ -76,8 +91,8 @@ export function correlateEntities(forensicCase) {
   // 3. Correlate with Calls
   (forensicCase.calls || []).forEach(call => {
     if (call.caller && call.caller !== "Device User" && call.caller !== "Unknown") {
-      const label = call.contactName || call.caller;
-      const entity = getOrCreateEntity(label, label, "Caller");
+      const resolvedCaller = call.contactName || call.caller_name || phoneToContactName.get(call.caller.trim()) || call.caller;
+      const entity = getOrCreateEntity(resolvedCaller, resolvedCaller, "Caller");
       if (entity) {
         entity.interactionCount++;
         entity.identifiers.add(call.caller);
@@ -87,8 +102,8 @@ export function correlateEntities(forensicCase) {
       }
     }
     if (call.receiver && call.receiver !== "Device User" && call.receiver !== "Unknown") {
-      const label = call.contactName || call.receiver;
-      const entity = getOrCreateEntity(label, label, "Call Receiver");
+      const resolvedReceiver = call.receiver_name || phoneToContactName.get(call.receiver.trim()) || call.receiver;
+      const entity = getOrCreateEntity(resolvedReceiver, resolvedReceiver, "Call Receiver");
       if (entity) {
         entity.interactionCount++;
         entity.identifiers.add(call.receiver);
