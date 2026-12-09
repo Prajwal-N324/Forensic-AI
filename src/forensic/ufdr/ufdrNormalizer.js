@@ -5,7 +5,7 @@
  * into the canonical ForensicCase typed schema, retaining strict provenance.
  */
 
-import { ARTIFACT_TYPES } from "./ufdrTypes";
+import { ARTIFACT_TYPES } from "./ufdrTypes.js";
 
 const PARSER_VERSION = "2.5.0-ufdr";
 

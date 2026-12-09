@@ -1,9 +1,21 @@
 /**
  * ForensicAI — Communication & Network Graph Builder
- * 
- * Dynamically constructs graph nodes and weighted interaction links
+ *
+ * Dynamically constructs clean, deduplicated graph nodes and weighted interaction links
  * for D3 ForceGraph visualization from extracted calls, messages, and contacts.
  */
+
+const PHONE_REGEX = /^(\+|00)?[0-9\-\s()]{6,20}$/;
+
+function normalizeIdentifier(val) {
+  return String(val || "").trim();
+}
+
+function normalizePhoneKey(val) {
+  const s = normalizeIdentifier(val);
+  if (!PHONE_REGEX.test(s)) return "";
+  return s.replace(/[\s\-()]/g, "");
+}
 
 /**
  * Build graph nodes and links from case data
@@ -16,94 +28,142 @@ export function buildCommunicationGraph(forensicCase) {
 
   const suspects = forensicCase.suspects || [];
 
-  // Build bidirectional mapping between suspect/contact names and their phone numbers/identifiers
-  const numberToOwner = new Map();
-  const ownerToNumbers = new Map();
+  // Bidirectional mapping between canonical entity names and phone numbers/identifiers
+  const identifierToOwner = new Map();
+  const ownerToPhones = new Map();
 
-  function recordOwnerMapping(ownerName, numberOrId) {
-    if (!ownerName || !numberOrId || ownerName === numberOrId) return;
-    const cleanNum = String(numberOrId).trim();
-    if (!cleanNum || cleanNum === "Unknown" || cleanNum === "None" || cleanNum === "N/A" || cleanNum === "Device User") return;
-    numberToOwner.set(cleanNum, ownerName);
-    if (!ownerToNumbers.has(ownerName)) {
-      ownerToNumbers.set(ownerName, new Set());
+  function recordOwnerMapping(ownerName, rawId) {
+    const owner = normalizeIdentifier(ownerName);
+    const id = normalizeIdentifier(rawId);
+    if (!owner || !id || owner === id) return;
+    if (["Unknown", "None", "N/A", "Device User"].includes(id)) return;
+    if (["Unknown", "None", "N/A", "Device User"].includes(owner)) return;
+
+    identifierToOwner.set(id, owner);
+    const phoneKey = normalizePhoneKey(id);
+    if (phoneKey) {
+      identifierToOwner.set(phoneKey, owner);
     }
-    ownerToNumbers.get(ownerName).add(cleanNum);
+
+    if (PHONE_REGEX.test(id)) {
+      if (!ownerToPhones.has(owner)) {
+        ownerToPhones.set(owner, new Set());
+      }
+      ownerToPhones.get(owner).add(id);
+    }
+  }
+
+  function resolveCanonicalEntity(nameCandidate, identifierCandidate) {
+    const cleanName = normalizeIdentifier(nameCandidate);
+    const cleanId = normalizeIdentifier(identifierCandidate);
+
+    const validName =
+      cleanName && !["Unknown", "None", "N/A"].includes(cleanName) ? cleanName : "";
+    const validId =
+      cleanId && !["Unknown", "None", "N/A"].includes(cleanId) ? cleanId : "";
+
+    if (validName && !PHONE_REGEX.test(validName)) {
+      return validName;
+    }
+    if (validName && PHONE_REGEX.test(validName)) {
+      return (
+        identifierToOwner.get(validName) ||
+        identifierToOwner.get(normalizePhoneKey(validName)) ||
+        validName
+      );
+    }
+    if (validId) {
+      return (
+        identifierToOwner.get(validId) ||
+        identifierToOwner.get(normalizePhoneKey(validId)) ||
+        validId
+      );
+    }
+    return "";
   }
 
   // 1. Map from extracted contacts
-  (forensicCase.contacts || []).forEach(c => {
-    const name = c.name;
-    if (!name) return;
-    (c.phoneNumbers || []).forEach(p => recordOwnerMapping(name, p));
-    (c.emailAddresses || []).forEach(e => recordOwnerMapping(name, e));
-    (c.accounts || []).forEach(a => recordOwnerMapping(name, a));
+  (forensicCase.contacts || []).forEach((c) => {
+    const name = normalizeIdentifier(c.name);
+    if (!name || PHONE_REGEX.test(name)) return;
+    (c.phoneNumbers || []).forEach((p) => recordOwnerMapping(name, p));
+    (c.emailAddresses || []).forEach((e) => recordOwnerMapping(name, e));
+    (c.accounts || []).forEach((a) => recordOwnerMapping(name, a));
     if (c.phone) recordOwnerMapping(name, c.phone);
   });
 
   // 2. Map from suspects
-  suspects.forEach(s => {
-    const name = s.name;
-    if (!name) return;
+  suspects.forEach((s) => {
+    const name = normalizeIdentifier(s.name);
+    if (!name || PHONE_REGEX.test(name)) return;
     if (s.phone) recordOwnerMapping(name, s.phone);
     if (Array.isArray(s.identifiers)) {
-      s.identifiers.forEach(id => recordOwnerMapping(name, id));
+      s.identifiers.forEach((id) => recordOwnerMapping(name, id));
     }
   });
 
   // 3. Map from flaggedContactsList
-  (forensicCase.flaggedContactsList || []).forEach(fc => {
-    if (fc.name && fc.phone) recordOwnerMapping(fc.name, fc.phone);
+  (forensicCase.flaggedContactsList || []).forEach((fc) => {
+    if (fc.name && fc.phone && !PHONE_REGEX.test(fc.name)) {
+      recordOwnerMapping(fc.name, fc.phone);
+    }
   });
 
-  // 4. Initialize nodes from suspects/entities
-  suspects.forEach(s => {
-    const isPhone = /^(\+|00)?[0-9\-\s\(\)]{6,20}$/.test(s.name.trim());
-    const owner = numberToOwner.get(s.name);
-    nodeMap.set(s.name, {
-      id: s.name,
-      type: isPhone ? "contact" : (s.role?.toLowerCase().includes("flagged") || s.riskLevel === "Suspicious" ? "suspect" : (s.role?.toLowerCase().includes("suspect") ? "suspect" : "associate")),
-      count: s.interactionCount || 1,
-      role: isPhone ? (owner ? `Contact (${owner})` : "Contact Number") : (s.role || "Suspect"),
-      alias: s.alias
-    });
+  // 4. Initialize primary suspect/entity nodes (skipping raw phone aliases that already resolve to an owner)
+  suspects.forEach((s) => {
+    const rawName = normalizeIdentifier(s.name);
+    if (!rawName) return;
+    const canonical = resolveCanonicalEntity(rawName, s.phone);
+    if (!canonical) return;
+
+    const isPhone = PHONE_REGEX.test(canonical);
+    if (!nodeMap.has(canonical)) {
+      const phones = ownerToPhones.get(canonical);
+      nodeMap.set(canonical, {
+        id: canonical,
+        type: isPhone
+          ? "contact"
+          : s.role?.toLowerCase().includes("flagged") || s.riskLevel === "Suspicious"
+            ? "flagged"
+            : s.role?.toLowerCase().includes("suspect")
+              ? "suspect"
+              : "associate",
+        count: s.interactionCount || 0,
+        role: isPhone ? "Unidentified Contact" : s.role || "Associate",
+        alias: s.alias,
+        phone: s.phone || (phones ? Array.from(phones)[0] : undefined)
+      });
+    }
   });
 
-  // Helper to record an edge/interaction
+  // Helper to ensure a node exists and increment interaction count
+  function ensureNode(entityName) {
+    if (!nodeMap.has(entityName)) {
+      const isPhone = PHONE_REGEX.test(entityName);
+      const phones = ownerToPhones.get(entityName);
+      nodeMap.set(entityName, {
+        id: entityName,
+        type: isPhone ? "contact" : "associate",
+        count: 0,
+        role: isPhone ? "External Number" : "Associate",
+        phone: isPhone ? entityName : phones ? Array.from(phones)[0] : undefined
+      });
+    }
+    return nodeMap.get(entityName);
+  }
+
+  // Helper to record an edge/interaction between two canonical entities
   function addInteraction(sourceName, targetName, interactionType = "message", weight = 1) {
     if (!sourceName || !targetName || sourceName === targetName) return;
-    if (sourceName === "Unknown" || targetName === "Unknown" || sourceName === "None" || targetName === "None") return;
-
-    const isSourcePhone = /^(\+|00)?[0-9\-\s\(\)]{6,20}$/.test(sourceName.trim());
-    const isTargetPhone = /^(\+|00)?[0-9\-\s\(\)]{6,20}$/.test(targetName.trim());
-
-    // Ensure source node exists
-    if (!nodeMap.has(sourceName)) {
-      const owner = numberToOwner.get(sourceName);
-      nodeMap.set(sourceName, {
-        id: sourceName,
-        type: isSourcePhone ? "contact" : "associate",
-        count: 1,
-        role: isSourcePhone ? (owner ? `Contact (${owner})` : "Contact Number") : "Associate"
-      });
-    } else {
-      nodeMap.get(sourceName).count += weight;
+    if (["Unknown", "None", "N/A"].includes(sourceName) || ["Unknown", "None", "N/A"].includes(targetName)) {
+      return;
     }
 
-    // Ensure target node exists
-    if (!nodeMap.has(targetName)) {
-      const owner = numberToOwner.get(targetName);
-      nodeMap.set(targetName, {
-        id: targetName,
-        type: isTargetPhone ? "contact" : "associate",
-        count: 1,
-        role: isTargetPhone ? (owner ? `Contact (${owner})` : "Contact Number") : "Associate"
-      });
-    } else {
-      nodeMap.get(targetName).count += weight;
-    }
+    const srcNode = ensureNode(sourceName);
+    const tgtNode = ensureNode(targetName);
+    srcNode.count += weight;
+    tgtNode.count += weight;
 
-    // Canonical link key (alphabetical to aggregate bidirectional interactions of same type)
     const pair = [sourceName, targetName].sort();
     const linkKey = `${pair[0]}::${pair[1]}::${interactionType}`;
 
@@ -115,89 +175,44 @@ export function buildCommunicationGraph(forensicCase) {
         type: interactionType
       });
     } else {
-      const existing = linkMap.get(linkKey);
-      existing.value += weight;
+      linkMap.get(linkKey).value += weight;
     }
   }
 
-  // 5. Connect every active contact identifier / phone number to its suspect owner
-  numberToOwner.forEach((ownerName, number) => {
-    // Connect if the contact number exists in the graph or is an active communicator
-    if (nodeMap.has(number) && nodeMap.has(ownerName)) {
-      const node = nodeMap.get(number);
-      node.type = "contact";
-      if (!node.role || node.role === "Associate" || node.role === "Contact Number") {
-        node.role = `Contact (${ownerName})`;
-      }
-      addInteraction(ownerName, number, "contact", 1);
-    }
-  });
-
-  // 6. Add links from Messages
-  (forensicCase.messages || []).forEach(msg => {
-    const sender = msg.sender;
-    const recipient = msg.recipient;
-    const senderNum = msg.sender_number || msg.senderNumber;
-    const recipientNum = msg.recipient_number || msg.recipientNumber;
+  // 5. Add links from Messages (using canonical person identities so nodes & edges aren't duplicated)
+  (forensicCase.messages || []).forEach((msg) => {
+    const sender = resolveCanonicalEntity(msg.sender, msg.sender_number || msg.senderNumber);
+    const recipient = resolveCanonicalEntity(msg.recipient, msg.recipient_number || msg.recipientNumber);
     const app = (msg.sourceApp || msg.application || msg.channel || "message").toLowerCase();
-    const interactionType = app.includes("whatsapp") ? "whatsapp" : (app.includes("signal") ? "whatsapp" : (app.includes("email") ? "email" : "message"));
+    const interactionType = app.includes("whatsapp")
+      ? "whatsapp"
+      : app.includes("signal")
+        ? "signal"
+        : app.includes("telegram")
+          ? "telegram"
+          : app.includes("email")
+            ? "email"
+            : app.includes("sms")
+              ? "sms"
+              : "message";
 
     if (sender && recipient) {
-      addInteraction(sender, recipient, interactionType);
-    }
-    if (senderNum && recipientNum) {
-      addInteraction(senderNum, recipientNum, interactionType);
-    }
-    if (sender && senderNum && sender !== senderNum) {
-      addInteraction(sender, senderNum, "contact");
-    }
-    if (recipient && recipientNum && recipient !== recipientNum) {
-      addInteraction(recipient, recipientNum, "contact");
+      addInteraction(sender, recipient, interactionType, 1);
     }
   });
 
-  // 7. Add links from Calls
-  (forensicCase.calls || []).forEach(call => {
-    const callerNum = call.caller;
-    const receiverNum = call.receiver;
-    const callerName = call.contactName || call.caller_name || numberToOwner.get(callerNum) || callerNum;
-    const receiverName = call.receiver_name || numberToOwner.get(receiverNum) || receiverNum;
+  // 6. Add links from Calls
+  (forensicCase.calls || []).forEach((call) => {
+    const caller = resolveCanonicalEntity(call.contactName || call.caller_name, call.caller);
+    const receiver = resolveCanonicalEntity(call.receiver_name, call.receiver);
 
-    // Direct call between phone endpoints
-    if (callerNum && receiverNum) {
-      addInteraction(callerNum, receiverNum, "call");
-    }
-
-    // High-level call relation between identified suspects
-    if (callerName && receiverName && callerName !== receiverName) {
-      addInteraction(callerName, receiverName, "call");
-    }
-
-    // Link suspect to their caller phone if known
-    if (callerNum && callerName && callerNum !== callerName) {
-      addInteraction(callerName, callerNum, "contact");
-    }
-
-    // Link suspect to their receiver phone if known
-    if (receiverNum && receiverName && receiverNum !== receiverName) {
-      addInteraction(receiverName, receiverNum, "contact");
+    if (caller && receiver) {
+      addInteraction(caller, receiver, "call", 1);
     }
   });
 
-  // 8. Fallback connected graph for isolated suspects if links are sparse
   const nodes = Array.from(nodeMap.values());
   const links = Array.from(linkMap.values());
-
-  if (nodes.length > 1 && links.length === 0) {
-    for (let i = 0; i < nodes.length - 1; i++) {
-      links.push({
-        source: nodes[i].id,
-        target: nodes[i + 1].id,
-        value: 1,
-        type: "direct"
-      });
-    }
-  }
 
   return { nodes, links };
 }

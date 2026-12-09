@@ -1,5 +1,5 @@
 import { initializeApp } from "firebase/app";
-import { getFirestore, collection, addDoc, getDocs, query, orderBy } from "firebase/firestore";
+import { getFirestore, collection, addDoc } from "firebase/firestore";
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -20,67 +20,47 @@ try {
     app = initializeApp(firebaseConfig);
     db = getFirestore(app);
     isFirebaseAvailable = true;
-    console.log("Firebase initialized successfully with credentials.");
-  } else {
-    console.warn("Firebase credentials missing, running in offline mock mode.");
   }
 } catch (error) {
   console.error("Failed to initialize Firebase:", error);
 }
 
-// Utility to save logs to Firebase if available, otherwise save to localStorage
+// Save audit log to the Express backend database (and optionally mirror to Firebase)
 export const saveAuditLog = async (logEntry) => {
-  const timestamp = new Date().toISOString();
-  const entry = { ...logEntry, timestamp };
-
-  if (isFirebaseAvailable && db) {
-    try {
-      const logsRef = collection(db, "audit_logs");
-      await addDoc(logsRef, entry);
-      console.log("Saved audit log to Firebase:", entry);
-      return true;
-    } catch (e) {
-      console.error("Error writing to Firebase Firestore:", e);
-    }
-  }
-
-  // Fallback to localStorage
   try {
-    const offlineLogs = JSON.parse(localStorage.getItem("forensic_audit_logs") || "[]");
-    offlineLogs.push(entry);
-    localStorage.setItem("forensic_audit_logs", JSON.stringify(offlineLogs));
-    console.log("Saved audit log locally:", entry);
-  } catch (e) {
-    console.error("Failed to write to localStorage:", e);
+    const res = await fetch("/api/audit-logs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(logEntry)
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (isFirebaseAvailable && db) {
+        addDoc(collection(db, "audit_logs"), {
+          ...logEntry,
+          timestamp: data.log?.timestamp || new Date().toISOString()
+        }).catch(() => {});
+      }
+      return true;
+    }
+  } catch (err) {
+    console.error("Error writing audit log to backend:", err);
   }
   return false;
 };
 
-// Utility to fetch logs
+// Fetch audit logs from the Express backend database
 export const getAuditLogs = async () => {
-  if (isFirebaseAvailable && db) {
-    try {
-      const logsRef = collection(db, "audit_logs");
-      const q = query(logsRef, orderBy("timestamp", "desc"));
-      const querySnapshot = await getDocs(q);
-      const logs = [];
-      querySnapshot.forEach((doc) => {
-        logs.push({ id: doc.id, ...doc.data() });
-      });
-      return logs;
-    } catch (e) {
-      console.error("Error reading from Firebase Firestore:", e);
-    }
-  }
-
-  // Fallback to localStorage
   try {
-    const offlineLogs = JSON.parse(localStorage.getItem("forensic_audit_logs") || "[]");
-    return offlineLogs.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-  } catch (e) {
-    console.error("Failed to read local storage logs:", e);
-    return [];
+    const res = await fetch("/api/audit-logs");
+    if (res.ok) {
+      const data = await res.json();
+      return data.logs || [];
+    }
+  } catch (err) {
+    console.error("Error reading audit logs from backend:", err);
   }
+  return [];
 };
 
 export { app, db, isFirebaseAvailable };

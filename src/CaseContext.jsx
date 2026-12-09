@@ -9,11 +9,11 @@ export function CaseProvider({ children }) {
   const [currentCaseId, setCurrentCaseId] = useState("");
   const [brushedRange, setBrushedRange] = useState(null);
 
-  // Load custom stored cases on mounting
+  // Load persisted cases from backend server on mounting
   useEffect(() => {
     async function initStore() {
       const stored = await loadCasesFromSecureStore();
-      if (stored) {
+      if (stored && Object.keys(stored).length > 0) {
         setCases(stored);
       }
     }

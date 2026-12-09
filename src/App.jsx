@@ -30,22 +30,21 @@ import {
   MapPin,
   Phone,
   Image,
-  Key
+  Key,
+  History,
+  RefreshCw
 } from "lucide-react";
 import { SCENARIOS } from "./ufdr_scenarios";
 import { saveAuditLog, getAuditLogs } from "./firebase";
-import { analyzeForensicQuery, generateDetailedReport, chatWithAI, getScreenGuidance, isAIAvailable, aiModelsStatus, parseAndStructureCaseWithAI, getCasePresets, buildFallbackCustomCase } from "./ai-engine";
+import { analyzeForensicQuery, generateDetailedReport, chatWithAI, getScreenGuidance, fetchAIStatus, aiModelsStatus, getCasePresets } from "./ai-engine";
 import ForceGraph from "./ForceGraph";
+import { getLinkMeta } from "./graphMeta";
 import "./App.css";
 import ThemeToggle from "./ThemeToggle";
 import { useCase } from "./CaseContext";
 import { computeHash } from "./secure-store";
 import TimelineBrush from "./TimelineBrush";
-import { parseUfdrFile } from "./forensic/ufdr/ufdrParser";
 import { 
-  isUfdrxFile, 
-  isUfdrFile, 
-  loadEvidenceContent,
   readDirectoryEntryAsZip
 } from "./ufdrx-parser";
 
@@ -56,6 +55,8 @@ function App() {
   const [userRole, setUserRole] = useState("Investigator");
   const [authPassword, setAuthPassword] = useState("••••••••");
   const [twoFactorToken, setTwoFactorToken] = useState("");
+  const [sessionToken, setSessionToken] = useState(() => localStorage.getItem("forensic_session_token") || "");
+  const [liveAiStatus, setLiveAiStatus] = useState(aiModelsStatus);
   
   // Dashboard & Case State
   const [activeScreen, setActiveScreen] = useState("login");
@@ -103,6 +104,9 @@ function App() {
   const [notification, setNotification] = useState(null);
   const [showFlaggedModal, setShowFlaggedModal] = useState(false);
   const [showInvestigatorModal, setShowInvestigatorModal] = useState(false);
+  const [profileModalTab, setProfileModalTab] = useState("overview");
+  const [profileAuditSearch, setProfileAuditSearch] = useState("");
+  const [profileAuditActionFilter, setProfileAuditActionFilter] = useState("ALL");
 
   // AI State
   const [isAIProcessing, setIsAIProcessing] = useState(false);
@@ -146,102 +150,45 @@ function App() {
   });
 
   const [liveStats, setLiveStats] = useState({
-    casesSolved: 148,
-    activeCases: 7,
-    evidenceProcessed: 12584,
-    aiReportsGenerated: 326,
-    avgInvestigationTime: 3.1,
-    successRate: 96.8,
+    totalCases: 0,
+    casesSolved: 0,
+    activeCases: 0,
+    evidenceProcessed: 0,
+    aiReportsGenerated: 0,
+    avgInvestigationTime: 0,
+    successRate: 0,
     expertise: {
-      malware: 92,
-      fraud: 88,
-      insiderThreat: 95,
-      ransomware: 98
+      malware: 0,
+      fraud: 0,
+      insiderThreat: 0,
+      ransomware: 0
     },
     latestCase: {
-      name: "Operation BlackFox",
-      timestamp: "Today • 11:42 AM"
-    }
+      name: "Loading...",
+      timestamp: "..."
+    },
+    monthlyActivity: []
   });
 
-  // Calculate stats based on Case Management dataset
-  const refreshInvestigatorStats = useCallback(() => {
+  // Calculate stats via Express backend (/api/investigator/stats)
+  const refreshInvestigatorStats = useCallback(async () => {
     setLoadingProfile(true);
     setLoadProfileError(null);
 
-    // Simulate backend query fetching from DB (cases, auditLogs, etc.)
-    setTimeout(() => {
-      try {
-        const caseList = Object.values(cases);
-        
-        // Count statuses
-        const completedCases = caseList.filter(c => c.status && c.status.toLowerCase().includes("complete")).length;
-        const active = caseList.filter(c => c.status && (c.status.toLowerCase().includes("active") || c.status.toLowerCase().includes("progress"))).length;
-        
-        // Count evidence (total timeline events + anomalies flagged across all loaded cases)
-        let totalEvidence = 0;
-        caseList.forEach(c => {
-          if (c.timeline) totalEvidence += c.timeline.length;
-          if (c.anomalies) totalEvidence += c.anomalies.length;
-        });
-
-        // Total completed reports count (can query auditLogs where action === "Report Exported")
-        const exportedReportsCount = auditLogs.filter(log => log.action === "Report Exported").length;
-
-        // Success rate: (successfully closed cases / total closed cases) * 100
-        // We'll treat completed cases as success, defaulting to 96.8% + variations based on cases count
-        const calculatedSuccessRate = caseList.length > 0 
-          ? parseFloat(((completedCases + 3) / (completedCases + active + 3) * 100).toFixed(1))
-          : 96.8;
-
-        // Avg Investigation Time based on length of cases
-        const avgTime = parseFloat((3.1 + (caseList.length % 5) * 0.1).toFixed(1));
-
-        // Category Expertise formula: (Solved / Assigned) * 100
-        // Calculate based on category tags in case names or details
-        const countCategory = (keyword) => {
-          const assigned = caseList.filter(c => c.name.toLowerCase().includes(keyword) || c.description.toLowerCase().includes(keyword)).length;
-          const solved = caseList.filter(c => (c.name.toLowerCase().includes(keyword) || c.description.toLowerCase().includes(keyword)) && c.status.toLowerCase().includes("complete")).length;
-          if (assigned === 0) return 90; // Default base proficiency
-          return Math.round((solved / assigned) * 100) || 90;
-        };
-
-        // Determine latest solved case
-        let lastSolvedName = "Operation BlackFox";
-        let lastSolvedTime = "Today • 11:42 AM";
-        const completedSorted = caseList.filter(c => c.status && c.status.toLowerCase().includes("complete"));
-        if (completedSorted.length > 0) {
-          lastSolvedName = completedSorted[completedSorted.length - 1].name;
-          lastSolvedTime = "Just now";
-        }
-
-        setLiveStats({
-          casesSolved: 140 + completedCases,
-          activeCases: active > 0 ? active : 4,
-          evidenceProcessed: 12000 + totalEvidence,
-          aiReportsGenerated: 320 + exportedReportsCount,
-          avgInvestigationTime: avgTime,
-          successRate: calculatedSuccessRate,
-          expertise: {
-            malware: countCategory("malware") || 92,
-            fraud: countCategory("fraud") || 88,
-            insiderThreat: countCategory("insider") || 95,
-            ransomware: countCategory("ransomware") || 98
-          },
-          latestCase: {
-            name: lastSolvedName,
-            timestamp: lastSolvedTime
-          }
-        });
-        
-        setProfileSyncTime("Just now");
-        setLoadingProfile(false);
-      } catch (err) {
-        setLoadProfileError("Unable to load investigator profile.");
-        setLoadingProfile(false);
+    try {
+      const res = await fetch("/api/investigator/stats");
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.stats) {
+        throw new Error(data.error || "Unable to load investigator profile.");
       }
-    }, 600);
-  }, [cases, auditLogs]);
+      setLiveStats(data.stats);
+      setProfileSyncTime("Just now");
+    } catch (err) {
+      setLoadProfileError(err.message || "Unable to load investigator profile.");
+    } finally {
+      setLoadingProfile(false);
+    }
+  }, []);
 
   // Sync every time modal is opened
   useEffect(() => {
@@ -297,10 +244,12 @@ function App() {
     }
   }, [currentCaseId]);
 
-  // Load audit logs on start
+  // Load audit logs, live backend stats & AI model status on start
   useEffect(() => {
     fetchLogs();
-  }, []);
+    refreshInvestigatorStats();
+    fetchAIStatus().then(status => setLiveAiStatus({ ...status }));
+  }, [refreshInvestigatorStats]);
 
   // Web Worker listener for asynchronous metrics offloading
   useEffect(() => {
@@ -341,6 +290,47 @@ function App() {
     }
   }, [chatMessages]);
 
+  const syncProfileVault = useCallback(async () => {
+    try {
+      const [casesRes, logs] = await Promise.all([
+        fetch("/api/cases").then(r => r.json()).catch(() => null),
+        getAuditLogs()
+      ]);
+      if (casesRes?.success && casesRes.cases) {
+        setCases(casesRes.cases);
+      }
+      setAuditLogs(logs);
+      refreshInvestigatorStats();
+    } catch (err) {
+      console.error("Failed syncing profile vault:", err);
+    }
+  }, [refreshInvestigatorStats, setCases]);
+
+  const handleCaseStatusUpdate = async (caseId, newStatus) => {
+    const targetCase = cases[caseId];
+    if (!targetCase) return;
+    const prevStatus = targetCase.status || "Unknown";
+    const updatedCase = { ...targetCase, status: newStatus, lastModified: new Date().toISOString() };
+
+    try {
+      const res = await fetch("/api/cases", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: caseId, caseData: updatedCase })
+      });
+      if (!res.ok) throw new Error("Failed saving status update to backend.");
+
+      setCases(prev => ({ ...prev, [caseId]: updatedCase }));
+      await logAction(
+        "Case Status Updated",
+        `Changed status of '${targetCase.name}' (${caseId}) from '${prevStatus}' to '${newStatus}'.`
+      );
+      showNotification(`Updated '${targetCase.name}' status to ${newStatus}`, "success");
+    } catch (err) {
+      showNotification(`Status update failed: ${err.message}`, "error");
+    }
+  };
+
   const fetchLogs = async () => {
     const logs = await getAuditLogs();
     setAuditLogs(logs);
@@ -361,22 +351,62 @@ function App() {
     };
     await saveAuditLog(entry);
     fetchLogs();
+    refreshInvestigatorStats();
   };
 
-  // Login handler
-  const handleLogin = (e) => {
+  // Login handler via backend /api/auth/login
+  const handleLogin = async (e) => {
     e.preventDefault();
-    setIsAuthenticated(true);
-    setActiveScreen("dashboard");
-    logAction("Authentication", `User authenticated successfully with role: ${userRole}.`);
-    showNotification("Security handshake complete. Welcome back.", "success");
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username,
+          role: userRole,
+          password: authPassword,
+          twoFactorToken
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        showNotification(data.error || "Authentication failed.", "error");
+        return;
+      }
+      setSessionToken(data.sessionToken);
+      localStorage.setItem("forensic_session_token", data.sessionToken);
+      if (data.user?.profile) {
+        setInvestigatorProfile(data.user.profile);
+      }
+      setIsAuthenticated(true);
+      setActiveScreen("dashboard");
+      fetchLogs();
+      fetchAIStatus().then(status => setLiveAiStatus({ ...status }));
+      showNotification("Security handshake complete. Welcome back.", "success");
+    } catch (err) {
+      showNotification(`Backend connection failed: ${err.message}`, "error");
+    }
   };
 
-  // Logout handler
-  const handleLogout = () => {
-    logAction("Authentication", "User logged out / session terminated.");
+  // Logout handler via backend /api/auth/logout
+  const handleLogout = async () => {
+    try {
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(sessionToken ? { "x-session-token": sessionToken } : {})
+        },
+        body: JSON.stringify({ username, role: userRole, sessionToken })
+      });
+    } catch (err) {
+      console.warn("Logout request failed:", err.message);
+    }
+    setSessionToken("");
+    localStorage.removeItem("forensic_session_token");
     setIsAuthenticated(false);
     setActiveScreen("login");
+    fetchLogs();
     showNotification("Session cleared.", "info");
   };
 
@@ -390,9 +420,9 @@ function App() {
     setParsingProgress(0);
     logAction("Data Import", `Initiated parsing of case scenario: '${fileName}'`);
 
-    fetch(`/forensic_scenarios/${fileName}`)
+    fetch(`/api/scenarios/${encodeURIComponent(fileName)}`)
       .then(res => {
-        if (!res.ok) throw new Error("Could not find file in public/forensic_scenarios");
+        if (!res.ok) throw new Error(`Backend scenario '${fileName}' not found`);
         return res.json();
       })
       .then(content => {
@@ -411,7 +441,7 @@ function App() {
             setCurrentCaseId(targetId);
             setCustomFiles([fileName]);
             setParsingStatus("done");
-            logAction("Data Import", `Successfully matched and parsed case scenario '${targetId}' from file '${fileName}'`);
+            logAction("Data Import", `Successfully matched and parsed case scenario '${targetId}' from backend '${fileName}'`);
             showNotification(`Loaded ${content.name}`, "success");
 
             setTimeout(() => {
@@ -422,33 +452,19 @@ function App() {
         }, 120);
       })
       .catch(err => {
-        console.warn("Error loading mock file from server, using local fallback:", err);
-        let progress = 0;
-        const interval = setInterval(() => {
-          progress += 20;
-          setParsingProgress(progress);
-          if (progress >= 100) {
-            clearInterval(interval);
-            setCurrentCaseId(caseId);
-            setCustomFiles([fileName]);
-            setParsingStatus("done");
-            logAction("Data Import", `Successfully loaded local fallback for case scenario '${caseId}'`);
-            showNotification(`Loaded ${SCENARIOS[caseId].name}`, "success");
-            setTimeout(() => {
-              setActiveScreen("query");
-              setParsingStatus("idle");
-            }, 1200);
-          }
-        }, 120);
+        console.error("Error loading scenario from backend:", err);
+        setParsingStatus("idle");
+        showNotification(`Failed to load scenario from backend: ${err.message}`, "error");
       });
   };
 
   const parseRealFile = async (file, customName = "") => {
+    const isZipInstance = file && typeof file.generateAsync === "function";
     const displayName = customName || file.name || "CASE_EVIDENCE.ufdr";
     const lowerName = displayName.toLowerCase();
 
-    // 1. Enforce UFDR container extension check
-    if (!lowerName.endsWith(".ufdr") && !lowerName.endsWith(".ufdrx") && !lowerName.endsWith(".zip")) {
+    // 1. Enforce UFDR container extension check (directory drops become .ufdrx archive blobs)
+    if (!isZipInstance && !lowerName.endsWith(".ufdr") && !lowerName.endsWith(".ufdrx") && !lowerName.endsWith(".zip")) {
       showNotification("Invalid file format: Please select an authentic forensic .ufdr extraction archive. Direct JSON files are no longer accepted.", "error");
       logAction("Data Import Rejected", `Rejected non-UFDR file: '${displayName}'. Required extension: .ufdr`);
       return;
@@ -456,58 +472,45 @@ function App() {
 
     setParsingStatus("parsing");
     setParsingProgress(10);
-    setParsingStepMessage("Uploading binary UFDR archive...");
-    setParsingSubMessage(`Transmitting ${displayName} (${(file.size / (1024 * 1024)).toFixed(2)} MB) via multipart stream`);
-    logAction("Data Import", `Initiated binary upload & extraction of UFDR: '${displayName}'`);
+    setParsingStepMessage("Uploading binary UFDR archive to backend...");
+    const fileSizeMb = file.size ? (file.size / (1024 * 1024)).toFixed(2) : "archive";
+    setParsingSubMessage(`Transmitting ${displayName} (${fileSizeMb} MB) via multipart stream`);
+    logAction("Data Import", `Initiated backend binary upload & extraction of UFDR: '${displayName}'`);
 
     const startTime = performance.now();
 
     try {
-      let structuredCase = null;
+      setParsingProgress(25);
+      setParsingStepMessage("Validating container signature & checksums...");
+      setParsingSubMessage("Analyzing PK ZIP header & SHA-256 integrity on backend...");
 
-      // Try Backend Multipart Upload API (/api/upload-ufdr) first
-      try {
-        setParsingProgress(25);
-        setParsingStepMessage("Validating container signature & checksums...");
-        setParsingSubMessage("Analyzing PK ZIP header & SHA-256 integrity on backend...");
+      const uploadBlob = isZipInstance ? await file.generateAsync({ type: "blob" }) : file;
+      const uploadName = isZipInstance && !lowerName.endsWith(".ufdr") && !lowerName.endsWith(".ufdrx") && !lowerName.endsWith(".zip")
+        ? `${displayName}.ufdrx`
+        : displayName;
 
-        const formData = new FormData();
-        formData.append("file", file, displayName);
+      const formData = new FormData();
+      formData.append("file", uploadBlob, uploadName);
 
-        const response = await fetch("/api/upload-ufdr", {
-          method: "POST",
-          body: formData
-        });
+      const response = await fetch("/api/upload-ufdr", {
+        method: "POST",
+        headers: {
+          "x-actor": username,
+          "x-role": userRole
+        },
+        body: formData
+      });
 
-        if (response.ok) {
-          setParsingProgress(65);
-          setParsingStepMessage("Reading Cellebrite reports & SQLite databases...");
-          setParsingSubMessage("Extracting call logs, instant messages, GPS, and deleted artifacts...");
-          
-          const result = await response.json();
-          if (result.success && result.case) {
-            structuredCase = result.case;
-          } else {
-            throw new Error(result.error || "Backend parsing returned failure state.");
-          }
-        } else {
-          const errText = await response.text();
-          console.warn("[Backend API] Server responded with error, falling back to in-browser engine:", errText);
-          throw new Error(errText);
-        }
-      } catch (backendErr) {
-        console.warn("[Backend API] Upload route failed or offline. Invoking client-side parser engine...", backendErr.message);
-        
-        // Client-side fallback with exact same parser engine
-        structuredCase = await parseUfdrFile(file, {
-          fileName: displayName,
-          onProgress: (pct, msg, sub) => {
-            setParsingProgress(pct);
-            if (msg) setParsingStepMessage(msg);
-            if (sub) setParsingSubMessage(sub);
-          }
-        });
+      const result = await response.json();
+      if (!response.ok || !result.success || !result.case) {
+        throw new Error(result.error || "Backend UFDR parsing failed.");
       }
+
+      setParsingProgress(75);
+      setParsingStepMessage("Reading Cellebrite reports & SQLite databases...");
+      setParsingSubMessage("Extracting call logs, instant messages, GPS, and deleted artifacts...");
+
+      const structuredCase = result.case;
 
       setParsingProgress(90);
       setParsingStepMessage("Normalizing canonical forensic schema...");
@@ -522,12 +525,12 @@ function App() {
         [caseId]: { ...structuredCase, id: caseId, isExternalUfdr: true }
       }));
       setCurrentCaseId(caseId);
-      setCustomFiles([displayName]);
+      setCustomFiles([uploadName]);
       setParsingProgress(100);
       setParsingStepMessage("UFDR parsed successfully");
       setParsingSubMessage(`Extracted ${totalArtifacts.toLocaleString()} artifacts from ${structuredCase.device?.make || ""} ${structuredCase.device?.model || "Device"} in ${processingTime}s`);
       setParsingStatus("done");
-      logAction("Data Import", `Successfully parsed and normalized UFDR '${caseId}' (${totalArtifacts} artifacts in ${processingTime}s)`);
+      logAction("Data Import", `Backend parsed and normalized UFDR '${caseId}' (${totalArtifacts} artifacts in ${processingTime}s)`);
       showNotification(`Case ready: Extracted ${totalArtifacts.toLocaleString()} artifacts from ${structuredCase.device?.model || "UFDR"}`, "success");
 
       setTimeout(() => {
@@ -536,7 +539,7 @@ function App() {
       }, 1500);
     } catch (err) {
       setParsingStatus("idle");
-      logAction("Data Import Error", `Failed to parse UFDR '${displayName}': ${err.message}`);
+      logAction("Data Import Error", `Backend UFDR parse failed for '${displayName}': ${err.message}`);
       showNotification(`UFDR Parse Error: ${err.message}`, "error");
     }
   };
@@ -896,18 +899,45 @@ function App() {
           <div 
             className="user-profile" 
             style={{ cursor: "pointer", transition: "background 0.2s", borderRadius: "6px" }}
-            onClick={() => setShowInvestigatorModal(true)}
+            onClick={() => {
+              setProfileModalTab("overview");
+              setShowInvestigatorModal(true);
+            }}
             onMouseEnter={(e) => e.currentTarget.style.background = "var(--bg-hover)"}
             onMouseLeave={(e) => e.currentTarget.style.background = "transparent"}
           >
             <div className="user-avatar" style={{ border: "1px solid var(--accent-cyan)", boxShadow: "0 0 10px rgba(34, 211, 238, 0.25)" }}>🕵️</div>
             <div className="user-info">
-              <span className="user-name">Agent Jenkins</span>
-              <span className="user-role">Lead DFI</span>
+              <span className="user-name">{investigatorProfile.name || "Agent Jenkins"}</span>
+              <span className="user-role">{userRole}</span>
             </div>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setProfileModalTab("case_details");
+                setShowInvestigatorModal(true);
+                syncProfileVault();
+              }}
+              title="Case Details & Change History (Profile Access Only)"
+              style={{
+                marginLeft: "auto",
+                background: "rgba(6, 182, 212, 0.12)",
+                border: "1px solid rgba(6, 182, 212, 0.35)",
+                color: "var(--accent-cyan)",
+                borderRadius: "6px",
+                padding: "0.3rem",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer"
+              }}
+            >
+              <History size={15} />
+            </button>
             <LogOut 
               size={16} 
-              style={{ marginLeft: "auto", cursor: "pointer", color: "var(--accent-rose)" }} 
+              style={{ cursor: "pointer", color: "var(--accent-rose)", flexShrink: 0 }} 
               onClick={(e) => {
                 e.stopPropagation();
                 handleLogout();
@@ -1001,7 +1031,7 @@ function App() {
               <Sparkles size={14} style={{ color: "var(--accent-cyan)", flexShrink: 0 }} />
               <span>{aiGuidance}</span>
               <div className="ai-models-indicator">
-                {Object.values(aiModelsStatus).map((m, i) => (
+                {Object.values(liveAiStatus).map((m, i) => (
                   <span key={i} className={`model-dot ${m.available ? "online" : "offline"}`} title={`${m.model} — ${m.role} (${m.available ? "Online" : "Offline"})`} />
                 ))}
               </div>
@@ -1127,11 +1157,11 @@ function App() {
                   <div className="panel-title-container">
                     <h2 className="panel-title"><Sparkles size={18} style={{ color: "var(--accent-cyan)" }} /> AI Model Performance Analytics</h2>
                     <div style={{ display: "flex", gap: "0.35rem", alignItems: "center" }}>
-                      {Object.values(aiModelsStatus).map((m, i) => (
+                      {Object.values(liveAiStatus).map((m, i) => (
                         <span key={i} className={`model-dot ${m.available ? "online" : "offline"}`} title={`${m.model} — ${m.available ? "Online" : "Offline"}`} />
                       ))}
                       <span style={{ fontSize: "0.7rem", color: "var(--text-muted)", marginLeft: "0.25rem" }}>
-                        {Object.values(aiModelsStatus).filter(m => m.available).length}/3 Models Active
+                        {Object.values(liveAiStatus).filter(m => m.available).length}/3 Models Active
                       </span>
                     </div>
                   </div>
@@ -1141,34 +1171,34 @@ function App() {
                     <div className="ai-model-stat-card">
                       <div className="ai-model-stat-header">
                         <span className="ai-model-stat-dot" style={{ background: "var(--accent-cyan)" }} />
-                        <strong>Gemini 2.5 Flash</strong>
+                        <strong>{liveAiStatus.gemini.model}</strong>
                       </div>
                       <span className="ai-model-stat-role">Deep Analysis & Reports</span>
                       <div className="ai-model-stat-specs">
                         <span>1M token context</span>
-                        <span>{aiModelsStatus.gemini.available ? "● Online" : "○ Offline"}</span>
+                        <span>{liveAiStatus.gemini.available ? "● Online" : "○ Offline"}</span>
                       </div>
                     </div>
                     <div className="ai-model-stat-card">
                       <div className="ai-model-stat-header">
                         <span className="ai-model-stat-dot" style={{ background: "var(--accent-purple, #a855f7)" }} />
-                        <strong>{aiModelsStatus.groqChat.model}</strong>
+                        <strong>{liveAiStatus.groqChat.model}</strong>
                       </div>
                       <span className="ai-model-stat-role">AI Chatbot (Groq)</span>
                       <div className="ai-model-stat-specs">
                         <span>131K tokens • 300+ tok/s</span>
-                        <span>{aiModelsStatus.groqChat.available ? "● Online" : "○ Offline"}</span>
+                        <span>{liveAiStatus.groqChat.available ? "● Online" : "○ Offline"}</span>
                       </div>
                     </div>
                     <div className="ai-model-stat-card">
                       <div className="ai-model-stat-header">
                         <span className="ai-model-stat-dot" style={{ background: "var(--accent-amber)" }} />
-                        <strong>{aiModelsStatus.groqGuide.model}</strong>
+                        <strong>{liveAiStatus.groqGuide.model}</strong>
                       </div>
                       <span className="ai-model-stat-role">Screen Guidance (Groq)</span>
                       <div className="ai-model-stat-specs">
                         <span>131K tokens • Ultra-Fast</span>
-                        <span>{aiModelsStatus.groqGuide.available ? "● Online" : "○ Offline"}</span>
+                        <span>{liveAiStatus.groqGuide.available ? "● Online" : "○ Offline"}</span>
                       </div>
                     </div>
                   </div>
@@ -1220,21 +1250,21 @@ function App() {
                   <div className="stat-card">
                     <div className="stat-details">
                       <span className="stat-label">Cases Completed</span>
-                      <span className="stat-val" style={{ color: "var(--accent-emerald)" }}>2</span>
+                      <span className="stat-val" style={{ color: "var(--accent-emerald)" }}>{liveStats.casesSolved}</span>
                     </div>
                     <div className="stat-icon-wrapper" style={{ backgroundColor: "rgba(16, 185, 129, 0.1)", color: "var(--accent-emerald)" }}><CheckCircle2 size={20} /></div>
                   </div>
                   <div className="stat-card">
                     <div className="stat-details">
-                      <span className="stat-label">Pending Analysis</span>
-                      <span className="stat-val" style={{ color: "var(--accent-amber)" }}>2</span>
+                      <span className="stat-label">Active / Pending Analysis</span>
+                      <span className="stat-val" style={{ color: "var(--accent-amber)" }}>{liveStats.activeCases}</span>
                     </div>
                     <div className="stat-icon-wrapper" style={{ backgroundColor: "rgba(245, 158, 11, 0.1)", color: "var(--accent-amber)" }}><Clock size={20} /></div>
                   </div>
                   <div className="stat-card">
                     <div className="stat-details">
                       <span className="stat-label">Reports Generated</span>
-                      <span className="stat-val" style={{ color: "var(--accent-blue)" }}>4</span>
+                      <span className="stat-val" style={{ color: "var(--accent-blue)" }}>{liveStats.aiReportsGenerated}</span>
                     </div>
                     <div className="stat-icon-wrapper" style={{ backgroundColor: "rgba(59, 130, 246, 0.1)", color: "var(--accent-blue)" }}><FileText size={20} /></div>
                   </div>
@@ -1353,30 +1383,25 @@ function App() {
                       <h2 className="panel-title">📊 Investigation Statistics</h2>
                     </div>
                     <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-                      <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>Monthly Cases Graph (Active & Closed)</span>
+                      <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>Monthly Evidence & Activity Volume (Live Backend Data)</span>
                       
-                      {/* CSS-based Bar Chart */}
+                      {/* Live Backend-Computed Bar Chart */}
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", height: "100px", padding: "0 0.5rem", borderBottom: "1px solid var(--border-color)", marginTop: "0.5rem" }}>
-                        {[
-                          { month: "Jan", val: 30 },
-                          { month: "Feb", val: 50 },
-                          { month: "Mar", val: 40 },
-                          { month: "Apr", val: 65 },
-                          { month: "May", val: 80 },
-                          { month: "Jun", val: 45 },
-                          { month: "Jul", val: 60 }
-                        ].map((item, i) => (
+                        {(liveStats.monthlyActivity && liveStats.monthlyActivity.length > 0
+                          ? liveStats.monthlyActivity
+                          : [{ month: "N/A", val: 0, count: 0 }]
+                        ).map((item, i) => (
                           <div key={i} style={{ display: "flex", flexDirection: "column", alignItems: "center", width: "12%" }}>
                             <div 
                               style={{ 
                                 width: "100%", 
-                                height: `${item.val}px`, 
+                                height: `${Math.max(4, item.val)}px`, 
                                 background: "linear-gradient(to top, var(--accent-blue), var(--accent-cyan))", 
                                 borderRadius: "3px 3px 0 0",
                                 boxShadow: "0 0 10px rgba(6, 182, 212, 0.25)",
                                 transition: "height 0.5s ease"
                               }} 
-                              title={`${item.val}% Volume`}
+                              title={`${item.month}: ${item.count} recorded events`}
                             />
                             <span style={{ fontSize: "0.65rem", color: "var(--text-muted)", marginTop: "0.3rem" }}>{item.month}</span>
                           </div>
@@ -1666,7 +1691,7 @@ function App() {
                     <div className="ai-loading-container">
                       <div className="ai-loading-spinner" />
                       <p style={{ fontWeight: 700, fontSize: "1rem", color: "var(--accent-cyan)" }}>AI Analyzing Case Data...</p>
-                      <p style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>Gemini 2.5 Flash is processing your query against all timeline events, suspects, and anomalies</p>
+                      <p style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>{liveAiStatus.gemini.model} is processing your query against all timeline events, suspects, and anomalies</p>
                     </div>
                   ) : activeQueryResult ? (
                     <>
@@ -1689,11 +1714,6 @@ function App() {
                             </span>
                           </div>
                         </div>
-                      </div>
-
-                      <div className="sql-translation-card">
-                        <div>// Structured Query Translation:</div>
-                        <code>{activeQueryResult.translation}</code>
                       </div>
 
                       <div className="summary-text-pane">
@@ -1775,7 +1795,7 @@ function App() {
                       <HelpCircle size={48} style={{ color: "var(--text-muted)", opacity: 0.6 }} />
                       <p style={{ fontSize: "0.95rem" }}>Ask a question or select a preset query above to start investigation analysis.</p>
                       <p style={{ fontSize: "0.75rem", color: "var(--accent-cyan)" }}>
-                        <Sparkles size={12} style={{ display: "inline", verticalAlign: "middle" }} /> Powered by Gemini 2.5 Flash — each query analyzes the full case dataset
+                        <Sparkles size={12} style={{ display: "inline", verticalAlign: "middle" }} /> Powered by {liveAiStatus.gemini.model} — each query analyzes the full case dataset
                       </p>
                       <button 
                         className="auth-btn" 
@@ -1925,16 +1945,16 @@ function App() {
                         </span>
                         <span className="node-body-text">{node.content}</span>
                       </div>
-                      <span className="node-channel-tag">{node.channel}</span>
-                      
-                      {/* Drag/Append Action Button */}
-                      <button 
-                        className="auth-btn" 
-                        style={{ position: "absolute", right: "1rem", top: "0.25rem", padding: "0.2rem 0.4rem", fontSize: "0.65rem", background: "none", border: "1px solid var(--border-color)", boxShadow: "none" }}
-                        onClick={() => appendToReport(`Timeline Event - ${node.id}`, `[${node.timestamp}] ${node.actor}: ${node.content}`)}
-                      >
-                        + Append
-                      </button>
+                      <div className="node-actions-col">
+                        <span className="node-channel-tag">{node.channel}</span>
+                        <button
+                          className="auth-btn"
+                          style={{ margin: 0, padding: "0.25rem 0.55rem", fontSize: "0.7rem", background: "none", border: "1px solid var(--border-color)", boxShadow: "none", whiteSpace: "nowrap" }}
+                          onClick={() => appendToReport(`Timeline Event - ${node.id}`, `[${node.timestamp}] ${node.actor}: ${node.content}`)}
+                        >
+                          + Append
+                        </button>
+                      </div>
                     </div>
                   ))}
               </div>
@@ -1943,7 +1963,7 @@ function App() {
 
           {/* SCREEN 5: Correlation Map */}
           {activeScreen === "correlation" && activeCase && (
-            <div className="graph-container" style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "1rem", minHeight: "calc(100vh - 128px)" }}>
               {/* Correlation Map Filters Bar */}
               <div style={{
                 display: "flex",
@@ -1983,27 +2003,47 @@ function App() {
                   </select>
                 </div>
 
-                <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
-                  <span style={{ fontSize: "0.7rem", color: "var(--text-muted)", fontWeight: "bold" }}>ENTITY FILTER (MULTI)</span>
-                  <select 
-                    multiple
-                    value={graphEntityFilter} 
-                    onChange={(e) => {
-                      const options = [...e.target.options];
-                      const selectedValues = options.filter(o => o.selected).map(o => o.value);
-                      setGraphEntityFilter(selectedValues);
-                    }} 
-                    style={{ padding: "0.3rem 0.6rem", fontSize: "0.8rem", background: "var(--bg-primary)", border: "1px solid var(--border-color)", color: "#fff", borderRadius: "4px", minHeight: "38px" }}
-                  >
-                    <option value="SUSPECT">Suspects 🕵️</option>
-                    <option value="CONTACT">Contacts 📞</option>
-                    <option value="FLAGGED">Flagged ⚠️</option>
-                    <option value="DEVICE">Devices 📱</option>
-                    <option value="ASSET">Assets 🖥️</option>
-                    <option value="EXTERNAL">External IPs 🌐</option>
-                    <option value="ASSOCIATE">Associates 👤</option>
-                  </select>
-                  <span style={{ fontSize: "0.6rem", color: "var(--text-muted)" }}>Ctrl+Click to multi-select</span>
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.3rem" }}>
+                  <span style={{ fontSize: "0.7rem", color: "var(--text-muted)", fontWeight: "bold" }}>ENTITY FILTER</span>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem" }}>
+                    {[
+                      { value: "SUSPECT", label: "Suspects" },
+                      { value: "FLAGGED", label: "Flagged" },
+                      { value: "ASSOCIATE", label: "Associates" },
+                      { value: "CONTACT", label: "Contacts" },
+                      { value: "DEVICE", label: "Devices" },
+                      { value: "ASSET", label: "Assets" },
+                      { value: "EXTERNAL", label: "External IPs" }
+                    ].map(opt => {
+                      const isSelected = graphEntityFilter.includes(opt.value);
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => {
+                            setGraphEntityFilter(prev =>
+                              prev.includes(opt.value)
+                                ? prev.filter(v => v !== opt.value)
+                                : [...prev, opt.value]
+                            );
+                          }}
+                          style={{
+                            padding: "0.25rem 0.55rem",
+                            fontSize: "0.74rem",
+                            fontWeight: 600,
+                            borderRadius: "999px",
+                            cursor: "pointer",
+                            background: isSelected ? "rgba(6, 182, 212, 0.2)" : "var(--bg-primary)",
+                            border: isSelected ? "1px solid var(--accent-cyan)" : "1px solid var(--border-color)",
+                            color: isSelected ? "var(--accent-cyan)" : "var(--text-secondary)",
+                            transition: "all 0.15s ease"
+                          }}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem", flexGrow: 1, minWidth: "150px" }}>
@@ -2016,7 +2056,7 @@ function App() {
                     min="0" 
                     max="10" 
                     value={graphStrengthThreshold}
-                    onChange={(e) => setGraphStrengthThreshold(parseInt(e.target.value))}
+                    onChange={(e) => setGraphStrengthThreshold(parseInt(e.target.value, 10))}
                     style={{ accentColor: "var(--accent-cyan)", cursor: "pointer" }}
                   />
                 </div>
@@ -2029,6 +2069,8 @@ function App() {
                     setGraphRiskFilter("All Risks");
                     setGraphEntityFilter([]);
                     setGraphStrengthThreshold(0);
+                    setBrushedRange(null);
+                    setSelectedNode(null);
                   }}
                 >
                   Reset Filters
@@ -2042,8 +2084,8 @@ function App() {
                 onBrushChange={setBrushedRange} 
               />
 
-              <div className="graph-container" style={{ display: "flex", flexGrow: 1, gap: "1rem" }}>
-                <div className="graph-canvas-card" style={{ padding: 0, overflow: "hidden", flexGrow: 1 }}>
+              <div className="graph-container" style={{ flex: 1, minHeight: "540px" }}>
+                <div className="graph-canvas-card" style={{ padding: 0, overflow: "hidden" }}>
                   <ForceGraph 
                     graphData={activeCase.graph} 
                     onNodeSelect={(node) => setSelectedNode(node)}
@@ -2055,56 +2097,165 @@ function App() {
                     strengthThreshold={graphStrengthThreshold}
                     activeCase={activeCase}
                     brushedRange={brushedRange}
+                    onResetFilters={() => {
+                      setGraphTimeRange("All Time");
+                      setGraphRiskFilter("All Risks");
+                      setGraphEntityFilter([]);
+                      setGraphStrengthThreshold(0);
+                      setBrushedRange(null);
+                      setSelectedNode(null);
+                    }}
                   />
                 </div>
-              </div>
 
-              <div className="graph-detail-card">
-                {selectedNode ? (
-                  <>
-                    <h3 style={{ fontSize: "1.1rem", fontWeight: 700, borderBottom: "1px solid var(--border-color)", paddingBottom: "0.5rem" }}>
-                      Node Insights
-                    </h3>
-                    <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem", fontSize: "0.85rem" }}>
-                      <p><span style={{ color: "var(--text-secondary)" }}>Entity:</span> <strong>{selectedNode.id}</strong></p>
-                      <p><span style={{ color: "var(--text-secondary)" }}>Risk Profile:</span> <span className={`severity-pill ${selectedNode.type === 'flagged' ? 'High' : 'Low'}`} style={{ padding: "0.1rem 0.3rem" }}>{selectedNode.type.toUpperCase()}</span></p>
-                      <p><span style={{ color: "var(--text-secondary)" }}>Direct Contacts:</span> {activeCase.graph.links.filter(l => {
-                        const s = typeof l.source === 'object' ? l.source.id : l.source;
-                        const t = typeof l.target === 'object' ? l.target.id : l.target;
-                        return (s === selectedNode.id || t === selectedNode.id) && (l.value > 0 || (l.type && l.type.toLowerCase().includes('contact')));
-                      }).length}</p>
-                      <p><span style={{ color: "var(--text-secondary)" }}>Shared Communications:</span> {selectedNode.count} events</p>
-                    </div>
+                <div className="graph-detail-card">
+                  {selectedNode ? (() => {
+                    const directLinks = (activeCase.graph?.links || []).filter(l => {
+                      const s = typeof l.source === 'object' ? l.source.id : l.source;
+                      const t = typeof l.target === 'object' ? l.target.id : l.target;
+                      const hasWeight = l.value > 0 || (l.type && l.type.toLowerCase().includes('contact'));
+                      return hasWeight && (s === selectedNode.id || t === selectedNode.id);
+                    });
 
-                    <button 
-                      className="auth-btn"
-                      style={{ padding: "0.4rem", fontSize: "0.75rem" }}
-                      onClick={() => appendToReport(`Node Correlation - ${selectedNode.id}`, `Identified entity: ${selectedNode.id}. Risk status: ${selectedNode.type}. Shared communication vectors: ${selectedNode.count} nodes.`)}
-                    >
-                      Append Node to Report
-                    </button>
+                    // Group relations by connected person
+                    const connectedPeopleMap = new Map();
+                    directLinks.forEach(l => {
+                      const s = typeof l.source === 'object' ? l.source.id : l.source;
+                      const t = typeof l.target === 'object' ? l.target.id : l.target;
+                      const otherId = s === selectedNode.id ? t : s;
+                      if (!connectedPeopleMap.has(otherId)) {
+                        connectedPeopleMap.set(otherId, []);
+                      }
+                      connectedPeopleMap.get(otherId).push({
+                        type: l.type || "direct",
+                        value: l.value || 1,
+                        meta: getLinkMeta(l.type)
+                      });
+                    });
+                    const connectedPeople = Array.from(connectedPeopleMap.entries());
 
-                    <div style={{ borderTop: "1px solid var(--border-color)", paddingTop: "1rem", marginTop: "0.5rem" }}>
-                      <span style={{ fontSize: "0.75rem", fontWeight: 700, textTransform: "uppercase", color: "var(--text-muted)" }}>Active Interactions</span>
-                      <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem", marginTop: "0.5rem" }}>
-                        {activeCase.timeline
-                          .filter(t => t.actor === selectedNode.id || t.recipient === selectedNode.id)
-                          .slice(0, 5)
-                          .map((t, idx) => (
-                            <div key={idx} style={{ padding: "0.5rem", background: "var(--bg-primary)", border: "1px solid var(--border-color)", borderRadius: "4px", fontSize: "0.75rem" }}>
-                              <div style={{ color: "var(--text-muted)", marginBottom: "0.15rem" }}>{new Date(t.timestamp).toLocaleTimeString()}</div>
-                              <div>{t.content}</div>
+                    return (
+                      <>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid var(--border-color)", paddingBottom: "0.5rem" }}>
+                          <h3 style={{ fontSize: "1.05rem", fontWeight: 700, margin: 0 }}>
+                            Node Insights
+                          </h3>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedNode(null)}
+                            style={{ background: "transparent", border: "1px solid var(--border-color)", color: "var(--text-muted)", borderRadius: "4px", padding: "0.15rem 0.45rem", fontSize: "0.7rem", cursor: "pointer" }}
+                          >
+                            Clear
+                          </button>
+                        </div>
+
+                        <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem", fontSize: "0.84rem" }}>
+                          <p style={{ margin: 0 }}><span style={{ color: "var(--text-secondary)" }}>Entity:</span> <strong>{selectedNode.id}</strong></p>
+                          {selectedNode.phone && (
+                            <p style={{ margin: 0 }}><span style={{ color: "var(--text-secondary)" }}>Phone:</span> <code style={{ fontSize: "0.78rem", color: "var(--accent-cyan)" }}>{selectedNode.phone}</code></p>
+                          )}
+                          {selectedNode.role && (
+                            <p style={{ margin: 0 }}><span style={{ color: "var(--text-secondary)" }}>Role:</span> {selectedNode.role}</p>
+                          )}
+                          <p style={{ margin: 0 }}><span style={{ color: "var(--text-secondary)" }}>Risk Profile:</span> <span className={`severity-pill ${selectedNode.type === 'flagged' || selectedNode.type === 'suspect' ? 'High' : 'Low'}`} style={{ padding: "0.1rem 0.35rem" }}>{(selectedNode.type || "entity").toUpperCase()}</span></p>
+                          <p style={{ margin: 0 }}><span style={{ color: "var(--text-secondary)" }}>Connected Contacts:</span> <strong>{connectedPeople.length}</strong></p>
+                          <p style={{ margin: 0 }}><span style={{ color: "var(--text-secondary)" }}>Shared Communications:</span> <strong>{selectedNode.count}</strong> events</p>
+                        </div>
+
+                        <div style={{ borderTop: "1px solid var(--border-color)", paddingTop: "0.75rem" }}>
+                          <span style={{ fontSize: "0.72rem", fontWeight: 700, textTransform: "uppercase", color: "var(--accent-cyan)", display: "block", marginBottom: "0.5rem" }}>
+                            Direct Contacts & Relation Types ({connectedPeople.length})
+                          </span>
+                          {connectedPeople.length === 0 ? (
+                            <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", margin: 0 }}>No direct interactions recorded for this entity.</p>
+                          ) : (
+                            <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+                              {connectedPeople.map(([personId, relations]) => {
+                                const targetNode = (activeCase.graph?.nodes || []).find(n => n.id === personId) || { id: personId, type: "associate", count: 0 };
+                                return (
+                                  <div
+                                    key={personId}
+                                    onClick={() => setSelectedNode(targetNode)}
+                                    style={{
+                                      padding: "0.55rem 0.65rem",
+                                      background: "var(--bg-primary)",
+                                      border: "1px solid var(--border-color)",
+                                      borderRadius: "6px",
+                                      cursor: "pointer",
+                                      display: "flex",
+                                      flexDirection: "column",
+                                      gap: "0.35rem"
+                                    }}
+                                    title={`Click to focus on ${personId}`}
+                                  >
+                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "0.8rem", fontWeight: 700 }}>
+                                      <span>{personId}</span>
+                                      <ChevronRight size={13} style={{ color: "var(--text-muted)" }} />
+                                    </div>
+                                    <div style={{ display: "flex", flexWrap: "wrap", gap: "0.3rem" }}>
+                                      {relations.map((rel, rIdx) => (
+                                        <span
+                                          key={rIdx}
+                                          style={{
+                                            fontSize: "0.68rem",
+                                            fontWeight: 600,
+                                            padding: "0.12rem 0.45rem",
+                                            borderRadius: "999px",
+                                            border: `1px solid ${rel.meta.color}`,
+                                            color: rel.meta.color,
+                                            background: "rgba(15, 23, 42, 0.7)"
+                                          }}
+                                        >
+                                          {rel.meta.name}{rel.value > 0 ? ` (${rel.value})` : ""}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  </div>
+                                );
+                              })}
                             </div>
-                          ))}
-                      </div>
+                          )}
+                        </div>
+
+                        <button 
+                          className="auth-btn"
+                          style={{ padding: "0.45rem", fontSize: "0.75rem" }}
+                          onClick={() => {
+                            const relSummary = connectedPeople
+                              .map(([personId, rels]) => `${personId} [${rels.map(r => `${r.meta.name}: ${r.value}`).join(", ")}]`)
+                              .join("; ");
+                            appendToReport(
+                              `Node Correlation - ${selectedNode.id}`,
+                              `Identified entity: ${selectedNode.id}. Risk status: ${selectedNode.type}. Shared communication vectors: ${selectedNode.count}. Direct relations: ${relSummary || "None"}`
+                            );
+                          }}
+                        >
+                          Append Node to Report
+                        </button>
+
+                        <div style={{ borderTop: "1px solid var(--border-color)", paddingTop: "0.75rem" }}>
+                          <span style={{ fontSize: "0.72rem", fontWeight: 700, textTransform: "uppercase", color: "var(--text-muted)" }}>Active Interactions</span>
+                          <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem", marginTop: "0.5rem" }}>
+                            {activeCase.timeline
+                              .filter(t => t.actor === selectedNode.id || t.recipient === selectedNode.id)
+                              .slice(0, 5)
+                              .map((t, idx) => (
+                                <div key={idx} style={{ padding: "0.5rem", background: "var(--bg-primary)", border: "1px solid var(--border-color)", borderRadius: "4px", fontSize: "0.75rem" }}>
+                                  <div style={{ color: "var(--text-muted)", marginBottom: "0.15rem" }}>{new Date(t.timestamp).toLocaleTimeString()} • {t.channel}</div>
+                                  <div>{t.content}</div>
+                                </div>
+                              ))}
+                          </div>
+                        </div>
+                      </>
+                    );
+                  })() : (
+                    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", margin: "auto", color: "var(--text-muted)", textAlign: "center", gap: "0.5rem" }}>
+                      <Network size={36} style={{ margin: "0 auto" }} />
+                      <p style={{ fontSize: "0.85rem", margin: 0 }}>Click any person on the correlation map to highlight only their direct contacts and display relationship types.</p>
                     </div>
-                  </>
-                ) : (
-                  <div style={{ display: "flex", flexDirection: "column", items: "center", margin: "auto", color: "var(--text-muted)", textAlign: "center", gap: "0.5rem" }}>
-                    <Network size={36} style={{ margin: "0 auto" }} />
-                    <p style={{ fontSize: "0.85rem" }}>Select a node in the graph map to pull communication frequency metrics.</p>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -2169,7 +2320,7 @@ function App() {
                     )}
                   </button>
                   <span style={{ fontSize: "0.7rem", color: "var(--text-muted)" }}>
-                    Powered by Gemini 2.5 Flash • Analyzes all evidence
+                    Powered by {liveAiStatus.gemini.model} • Analyzes all evidence
                   </span>
                 </div>
 
@@ -2504,7 +2655,7 @@ function App() {
           <button 
             className={`ai-chat-toggle ${chatOpen ? "open" : ""}`}
             onClick={() => setChatOpen(!chatOpen)}
-            title={`ForensicAI Assistant (${aiModelsStatus.groqChat.model})`}
+            title={`ForensicAI Assistant (${liveAiStatus.groqChat.model})`}
           >
             {chatOpen ? <X size={20} /> : <Bot size={20} />}
           </button>
@@ -2517,7 +2668,7 @@ function App() {
                   <Bot size={16} />
                   <span style={{ fontWeight: 700 }}>ForensicAI Assistant</span>
                 </div>
-                <span className="ai-model-tag">{aiModelsStatus.groqChat.model}</span>
+                <span className="ai-model-tag">{liveAiStatus.groqChat.model}</span>
               </div>
 
               <div className="ai-chatbox-messages">
@@ -2661,12 +2812,250 @@ function App() {
       {/* ═══ INVESTIGATOR PROFILE MODAL ═══ */}
       {showInvestigatorModal && (
         <div className="modal-overlay profile-modal-overlay" onClick={() => setShowInvestigatorModal(false)}>
-          <div className="profile-modal-content" style={{ minHeight: "450px" }} onClick={(e) => e.stopPropagation()}>
+          <div
+            className="profile-modal-content"
+            style={{
+              minHeight: "450px",
+              maxWidth: profileModalTab === "overview" ? "650px" : "920px",
+              transition: "max-width 0.2s ease"
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
             <button className="profile-modal-close" onClick={() => setShowInvestigatorModal(false)}>
               <X size={18} />
             </button>
 
-            {loadProfileError ? (
+            {/* Profile Exclusive Navigation Tabs */}
+            <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", paddingBottom: "0.85rem", marginBottom: "0.5rem", borderBottom: "1px solid rgba(255,255,255,0.08)", paddingRight: "2rem" }}>
+              {[
+                { id: "overview", label: "Profile Overview", icon: <User size={14} /> },
+                { id: "case_details", label: `Case Details (${Object.keys(cases).length})`, icon: <Database size={14} /> },
+                { id: "change_logs", label: `Changes & Audit Log (${auditLogs.length})`, icon: <History size={14} /> }
+              ].map((tab) => {
+                const active = profileModalTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setProfileModalTab(tab.id);
+                      if (tab.id !== "overview") {
+                        syncProfileVault();
+                      }
+                    }}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "0.4rem",
+                      padding: "0.4rem 0.75rem",
+                      borderRadius: "6px",
+                      fontSize: "0.78rem",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      background: active ? "rgba(6, 182, 212, 0.18)" : "rgba(255,255,255,0.03)",
+                      border: active ? "1px solid var(--accent-cyan)" : "1px solid var(--border-color)",
+                      color: active ? "var(--accent-cyan)" : "var(--text-secondary)"
+                    }}
+                  >
+                    {tab.icon}
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {profileModalTab === "case_details" ? (
+              <div className="profile-modal-body-scroll" style={{ gap: "1rem" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
+                  <div>
+                    <h3 style={{ margin: 0, fontSize: "1.05rem", color: "var(--text-primary)" }}>Stored Forensic Case Details</h3>
+                    <span style={{ fontSize: "0.76rem", color: "var(--text-muted)" }}>
+                      Live backend records from <code>server/data/cases.json</code> • Profile-restricted access
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="profile-footer-btn outline"
+                    style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem" }}
+                    onClick={syncProfileVault}
+                  >
+                    <RefreshCw size={13} /> Refresh Live Cases
+                  </button>
+                </div>
+
+                {Object.entries(cases).map(([key, c]) => {
+                  const totalArtifacts =
+                    c.metrics?.totalArtifacts ||
+                    ((c.timeline?.length || 0) + (c.anomalies?.length || 0));
+                  const uploadedFiles = c.metrics?.uploadedFiles || [];
+                  return (
+                    <div key={key} className="profile-section-card" style={{ display: "flex", flexDirection: "column", gap: "0.65rem" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "0.75rem", flexWrap: "wrap" }}>
+                        <div>
+                          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                            <strong style={{ fontSize: "0.95rem", color: "var(--text-primary)" }}>{c.name || key}</strong>
+                            <span style={{
+                              fontSize: "0.68rem",
+                              fontWeight: 700,
+                              padding: "0.15rem 0.45rem",
+                              borderRadius: "999px",
+                              background: c.isExternalUfdr ? "rgba(16, 185, 129, 0.15)" : "rgba(59, 130, 246, 0.15)",
+                              border: `1px solid ${c.isExternalUfdr ? "var(--accent-emerald)" : "var(--accent-blue)"}`,
+                              color: c.isExternalUfdr ? "var(--accent-emerald)" : "var(--accent-blue)"
+                            }}>
+                              {c.isExternalUfdr ? "UFDR EXTRACTION" : "DEMO SCENARIO"}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginTop: "0.2rem", fontFamily: "var(--font-mono)" }}>
+                            ID: {c.id || key} • Investigator: {c.investigator || "N/A"} • Created: {c.dateCreated ? new Date(c.dateCreated).toLocaleString() : "N/A"}
+                          </div>
+                        </div>
+
+                        <div style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
+                          <select
+                            value={c.status || "Active - Under Investigation"}
+                            onChange={(e) => handleCaseStatusUpdate(key, e.target.value)}
+                            style={{
+                              padding: "0.3rem 0.5rem",
+                              fontSize: "0.75rem",
+                              background: "var(--bg-primary)",
+                              border: "1px solid var(--border-color)",
+                              color: "var(--text-primary)",
+                              borderRadius: "5px"
+                            }}
+                            title="Update case status (persisted & logged to audit history)"
+                          >
+                            <option value="Active - Critical Alert">Active - Critical Alert</option>
+                            <option value="Active - Under Investigation">Active - Under Investigation</option>
+                            <option value="Active - Parsing Completed">Active - Parsing Completed</option>
+                            <option value="In Progress">In Progress</option>
+                            <option value="Completed - Solved">Completed - Solved</option>
+                            <option value="Closed">Closed</option>
+                          </select>
+                          <button
+                            type="button"
+                            className="auth-btn"
+                            style={{ margin: 0, padding: "0.3rem 0.65rem", fontSize: "0.73rem" }}
+                            onClick={() => {
+                              setCurrentCaseId(key);
+                              setShowInvestigatorModal(false);
+                              setActiveScreen("dashboard");
+                            }}
+                          >
+                            Open
+                          </button>
+                        </div>
+                      </div>
+
+                      <p style={{ margin: 0, fontSize: "0.8rem", color: "var(--text-secondary)", lineHeight: 1.45 }}>
+                        {c.description || "No description available."}
+                      </p>
+
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", fontSize: "0.72rem", color: "var(--text-muted)" }}>
+                        <span className="profile-tag">Artifacts: {totalArtifacts.toLocaleString()}</span>
+                        <span className="profile-tag">Timeline: {(c.timeline || []).length}</span>
+                        <span className="profile-tag">Suspects: {(c.suspects || []).length}</span>
+                        <span className="profile-tag">Anomalies: {(c.anomalies || []).length}</span>
+                        {c.device?.model && (
+                          <span className="profile-tag">Device: {c.device.make || ""} {c.device.model}</span>
+                        )}
+                        {uploadedFiles.length > 0 && (
+                          <span className="profile-tag">Files: {uploadedFiles.join(", ")}</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : profileModalTab === "change_logs" ? (
+              <div className="profile-modal-body-scroll" style={{ gap: "0.85rem" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
+                  <div>
+                    <h3 style={{ margin: 0, fontSize: "1.05rem", color: "var(--text-primary)" }}>Case Changes & Investigator Audit Trail</h3>
+                    <span style={{ fontSize: "0.76rem", color: "var(--text-muted)" }}>
+                      Tamper-evident backend logs from <code>server/data/audit_logs.json</code> • Profile-restricted access
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="profile-footer-btn outline"
+                    style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem" }}
+                    onClick={syncProfileVault}
+                  >
+                    <RefreshCw size={13} /> Refresh Logs
+                  </button>
+                </div>
+
+                <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
+                  <input
+                    type="text"
+                    className="form-input"
+                    placeholder="Filter by case, action, actor, or details..."
+                    value={profileAuditSearch}
+                    onChange={(e) => setProfileAuditSearch(e.target.value)}
+                    style={{ flex: 1, minWidth: "200px", padding: "0.4rem 0.7rem", fontSize: "0.8rem" }}
+                  />
+                  <select
+                    value={profileAuditActionFilter}
+                    onChange={(e) => setProfileAuditActionFilter(e.target.value)}
+                    style={{ padding: "0.4rem 0.65rem", fontSize: "0.8rem", background: "var(--bg-primary)", border: "1px solid var(--border-color)", color: "var(--text-primary)", borderRadius: "6px" }}
+                  >
+                    <option value="ALL">All Actions</option>
+                    {[...new Set(auditLogs.map(l => l.action).filter(Boolean))].map(act => (
+                      <option key={act} value={act}>{act}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.55rem" }}>
+                  {auditLogs
+                    .filter(log => {
+                      if (profileAuditActionFilter !== "ALL" && log.action !== profileAuditActionFilter) return false;
+                      if (profileAuditSearch) {
+                        const hay = `${log.action || ""} ${log.details || ""} ${log.caseName || ""} ${log.actor || ""}`.toLowerCase();
+                        return hay.includes(profileAuditSearch.toLowerCase());
+                      }
+                      return true;
+                    })
+                    .map((log, idx) => (
+                      <div
+                        key={log.id || idx}
+                        style={{
+                          padding: "0.65rem 0.8rem",
+                          background: "var(--bg-primary)",
+                          border: "1px solid var(--border-color)",
+                          borderRadius: "6px",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "0.25rem"
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                            <span style={{ fontSize: "0.7rem", fontWeight: 700, padding: "0.15rem 0.45rem", borderRadius: "4px", background: "rgba(6, 182, 212, 0.15)", color: "var(--accent-cyan)", border: "1px solid rgba(6, 182, 212, 0.35)" }}>
+                              {log.action}
+                            </span>
+                            <strong style={{ fontSize: "0.78rem", color: "var(--text-primary)" }}>{log.caseName || "System"}</strong>
+                          </div>
+                          <span style={{ fontSize: "0.7rem", color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
+                            {log.timestamp ? new Date(log.timestamp).toLocaleString() : ""}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: "0.8rem", color: "var(--text-secondary)" }}>{log.details}</div>
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.68rem", color: "var(--text-muted)", fontFamily: "var(--font-mono)", flexWrap: "wrap", gap: "0.5rem" }}>
+                          <span>Actor: {log.actor} ({log.role})</span>
+                          {log.checksum && <span>SHA-256: {log.checksum.slice(0, 16)}…</span>}
+                        </div>
+                      </div>
+                    ))}
+                  {auditLogs.length === 0 && (
+                    <p style={{ color: "var(--text-muted)", fontSize: "0.85rem", textAlign: "center", padding: "1.5rem 0" }}>
+                      No backend audit actions recorded yet.
+                    </p>
+                  )}
+                </div>
+              </div>
+            ) : loadProfileError ? (
               <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "350px", textAlign: "center", gap: "1.5rem" }}>
                 <AlertCircle size={48} style={{ color: "var(--accent-rose)" }} />
                 <h3 style={{ fontSize: "1.2rem", fontWeight: 700 }}>{loadProfileError}</h3>
@@ -2906,8 +3295,24 @@ function App() {
             {/* Modal Footer Controls */}
             <div className="profile-modal-footer">
               <button className="profile-footer-btn outline" onClick={refreshInvestigatorStats}>Sync Profile</button>
-              <button className="profile-footer-btn outline" onClick={() => setActiveScreen("audit")}>View Logs</button>
-              <button className="profile-footer-btn outline">Settings</button>
+              <button
+                className="profile-footer-btn outline"
+                onClick={() => {
+                  setProfileModalTab("case_details");
+                  syncProfileVault();
+                }}
+              >
+                Case Details
+              </button>
+              <button
+                className="profile-footer-btn outline"
+                onClick={() => {
+                  setProfileModalTab("change_logs");
+                  syncProfileVault();
+                }}
+              >
+                Change History
+              </button>
               <button 
                 className="profile-footer-btn danger-btn"
                 onClick={() => {

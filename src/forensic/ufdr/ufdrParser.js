@@ -11,14 +11,14 @@
  * 7. Metrics Calculation (dynamic statistics)
  */
 
-import { ForensicExtractorInterface } from "./forensicExtractorInterface";
-import { UfdrExtractor } from "./ufdrExtractor";
-import { UfdrNormalizer } from "./ufdrNormalizer";
-import { buildUnifiedTimeline } from "./timelineBuilder";
-import { correlateEntities } from "./entityCorrelator";
-import { buildCommunicationGraph } from "./graphBuilder";
-import { detectForensicAnomalies } from "./anomalyDetector";
-import { calculateForensicMetrics } from "./metricsCalculator";
+import { ForensicExtractorInterface } from "./forensicExtractorInterface.js";
+import { UfdrExtractor } from "./ufdrExtractor.js";
+import { UfdrNormalizer } from "./ufdrNormalizer.js";
+import { buildUnifiedTimeline } from "./timelineBuilder.js";
+import { correlateEntities } from "./entityCorrelator.js";
+import { buildCommunicationGraph } from "./graphBuilder.js";
+import { detectForensicAnomalies } from "./anomalyDetector.js";
+import { calculateForensicMetrics } from "./metricsCalculator.js";
 
 /**
  * Generate intelligent dynamic query presets based on actual case artifacts
