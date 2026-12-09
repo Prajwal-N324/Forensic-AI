@@ -144,18 +144,28 @@ export function createApp() {
     }
   });
 
+  // Serverless safety guard when platform pre-parses JSON req.body
+  app.use((req, res, next) => {
+    if (req.body && typeof req.body === "object" && !Buffer.isBuffer(req.body)) {
+      req._body = true;
+    }
+    next();
+  });
+
   // Large JSON limit for full forensic case timelines
   app.use(express.json({ limit: "50mb" }));
 
   // ─── API Index & Health Status ───
   app.get(["/api", "/api/"], (req, res) => {
     const aiStatus = getAIStatus();
+    const host = req.headers.host;
+    const protocol = req.headers["x-forwarded-proto"] || (host && host.includes("localhost") ? "http" : "https");
     res.json({
       service: "ForensicAI Backend API",
       status: "online",
       backend: "Express.js / Node.js",
       aiAvailable: aiStatus.available,
-      frontendUrl: "http://localhost:5173/",
+      frontendUrl: host ? `${protocol}://${host}/` : "http://localhost:5173/",
       endpoints: {
         status: "GET /api/status",
         aiStatus: "GET /api/ai/status",

@@ -8,6 +8,7 @@
  */
 
 import fs from "fs";
+import os from "os";
 import path from "path";
 import crypto from "crypto";
 import { fileURLToPath } from "url";
@@ -16,7 +17,9 @@ import { SCENARIOS } from "../src/ufdr_scenarios.js";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, "..");
-const DATA_DIR = process.env.FORENSIC_DATA_DIR || path.join(__dirname, "data");
+const DATA_DIR =
+  process.env.FORENSIC_DATA_DIR ||
+  (process.env.VERCEL ? path.join(os.tmpdir(), "forensicai_data") : path.join(__dirname, "data"));
 const CASES_FILE = path.join(DATA_DIR, "cases.json");
 const AUDIT_FILE = path.join(DATA_DIR, "audit_logs.json");
 const SESSIONS_FILE = path.join(DATA_DIR, "sessions.json");
